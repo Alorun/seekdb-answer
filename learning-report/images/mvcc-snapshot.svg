@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="440" viewBox="0 0 900 440">
+<defs><marker id="arrow" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto"><path d="M0,0 L10,4 L0,8 z" fill="#607d94"/></marker></defs><style>
+text{font-family:"Noto Sans CJK SC","Microsoft YaHei",sans-serif;fill:#17324d;font-size:17px}
+.small{font-size:14px;fill:#52677b}.title{font-size:23px;font-weight:700;fill:#102a43}
+.box{fill:#fff;stroke:#9bb4c9;stroke-width:1.6}.blue{fill:#e9f2fb;stroke:#5686b5;stroke-width:1.6}
+.green{fill:#e7f5ef;stroke:#4a9b79;stroke-width:1.6}.gold{fill:#fff4dc;stroke:#cf9d39;stroke-width:1.6}
+.purple{fill:#f1edfb;stroke:#8572ba;stroke-width:1.6}.line{stroke:#607d94;stroke-width:2;fill:none;marker-end:url(#arrow)}
+.dash{stroke:#91a5b7;stroke-width:1.5;stroke-dasharray:6 5;fill:none}
+</style>
+<rect width="100%" height="100%" rx="18" fill="#f7fafc"/><text x="36" y="42" class="title">同一行的版本与读取快照</text>
+<text x="65" y="102">版本链（新 → 旧）</text><rect x="60" y="127" width="210" height="59" rx="11" class="green"/><text x="85" y="163">v3 · 已提交 · 120</text>
+<rect x="60" y="211" width="210" height="59" rx="11" class="gold"/><text x="85" y="247">v2 · 未提交 · T2</text>
+<rect x="60" y="295" width="210" height="59" rx="11" class="blue"/><text x="85" y="331">v1 · 已提交 · 80</text>
+<path d="M165 186 L165 208" class="line"/><path d="M165 270 L165 292" class="line"/>
+<line x1="330" y1="103" x2="330" y2="376" class="dash"/>
+<text x="400" y="102">读者快照</text><rect x="390" y="127" width="430" height="91" rx="13" class="purple"/><text x="421" y="165">快照 S = 100</text><text x="421" y="194" class="small">看见提交版本 80，跳过 120 与未完成事务 T2</text>
+<path d="M270 325 C326 325 330 202 388 202" class="line"/>
+<rect x="390" y="255" width="430" height="91" rx="13" class="box"/><text x="421" y="293">新快照 S = 130</text><text x="421" y="322" class="small">提交状态确定后，可以读取版本 120</text>
+<path d="M270 156 C322 156 330 283 388 283" class="line"/>
+<text x="65" y="405" class="small">读写可并行推进；旧版本必须保留到不再被任何活动快照需要。</text>
+</svg>

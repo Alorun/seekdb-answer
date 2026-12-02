@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="440" viewBox="0 0 900 440">
+<defs><marker id="arrow" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto"><path d="M0,0 L10,4 L0,8 z" fill="#607d94"/></marker></defs><style>
+text{font-family:"Noto Sans CJK SC","Microsoft YaHei",sans-serif;fill:#17324d;font-size:17px}
+.small{font-size:14px;fill:#52677b}.title{font-size:23px;font-weight:700;fill:#102a43}
+.box{fill:#fff;stroke:#9bb4c9;stroke-width:1.6}.blue{fill:#e9f2fb;stroke:#5686b5;stroke-width:1.6}
+.green{fill:#e7f5ef;stroke:#4a9b79;stroke-width:1.6}.gold{fill:#fff4dc;stroke:#cf9d39;stroke-width:1.6}
+.purple{fill:#f1edfb;stroke:#8572ba;stroke-width:1.6}.line{stroke:#607d94;stroke-width:2;fill:none;marker-end:url(#arrow)}
+.dash{stroke:#91a5b7;stroke-width:1.5;stroke-dasharray:6 5;fill:none}
+</style>
+<rect width="100%" height="100%" rx="18" fill="#f7fafc"/><text x="36" y="42" class="title">从声明式查询到执行器</text>
+<rect x="33" y="126" width="140" height="95" rx="13" class="blue"/><text x="74" y="165">SQL</text><text x="52" y="193" class="small">声明所需结果</text>
+<rect x="211" y="126" width="155" height="95" rx="13" class="box"/><text x="237" y="165">解析与绑定</text><text x="233" y="193" class="small">语法、名称、类型</text>
+<rect x="404" y="126" width="158" height="95" rx="13" class="purple"/><text x="432" y="165">逻辑计划</text><text x="426" y="193" class="small">筛选、连接、聚合</text>
+<rect x="600" y="126" width="145" height="95" rx="13" class="gold"/><text x="628" y="165">优化器</text><text x="620" y="193" class="small">统计信息与代价</text>
+<rect x="783" y="126" width="95" height="95" rx="13" class="green"/><text x="798" y="165">执行</text><text x="794" y="193" class="small">算子树</text>
+<path d="M173 174 L208 174" class="line"/><path d="M366 174 L401 174" class="line"/><path d="M562 174 L597 174" class="line"/><path d="M745 174 L780 174" class="line"/>
+<rect x="296" y="277" width="270" height="86" rx="13" class="box"/><text x="323" y="311">访问路径选择</text><text x="318" y="339" class="small">全表扫描 / 索引 / 连接算法</text>
+<rect x="620" y="277" width="250" height="86" rx="13" class="blue"/><text x="652" y="311">存储引擎</text><text x="644" y="339" class="small">页面、索引、事务可见性</text>
+<path d="M673 221 C673 250 570 247 500 274" class="line"/><path d="M566 320 L617 320" class="line"/><path d="M745 277 C810 250 830 250 830 224" class="line"/>
+<text x="37" y="409" class="small">基数估计偏差会沿算子树传播，改变连接顺序、内存需求与总执行代价。</text>
+</svg>

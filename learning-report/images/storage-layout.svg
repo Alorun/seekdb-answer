@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="440" viewBox="0 0 900 440">
+<defs><marker id="arrow" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto"><path d="M0,0 L10,4 L0,8 z" fill="#607d94"/></marker></defs><style>
+text{font-family:"Noto Sans CJK SC","Microsoft YaHei",sans-serif;fill:#17324d;font-size:17px}
+.small{font-size:14px;fill:#52677b}.title{font-size:23px;font-weight:700;fill:#102a43}
+.box{fill:#fff;stroke:#9bb4c9;stroke-width:1.6}.blue{fill:#e9f2fb;stroke:#5686b5;stroke-width:1.6}
+.green{fill:#e7f5ef;stroke:#4a9b79;stroke-width:1.6}.gold{fill:#fff4dc;stroke:#cf9d39;stroke-width:1.6}
+.purple{fill:#f1edfb;stroke:#8572ba;stroke-width:1.6}.line{stroke:#607d94;stroke-width:2;fill:none;marker-end:url(#arrow)}
+.dash{stroke:#91a5b7;stroke-width:1.5;stroke-dasharray:6 5;fill:none}
+</style>
+<rect width="100%" height="100%" rx="18" fill="#f7fafc"/><text x="36" y="42" class="title">数据页与 LSM 的写入、读取和整理</text>
+<rect x="35" y="83" width="250" height="280" rx="14" class="blue"/><text x="55" y="116">前台写入与读取</text>
+<rect x="57" y="139" width="205" height="66" rx="10" class="box"/><text x="78" y="168">内存缓冲池</text><text x="78" y="190" class="small">页式引擎中的缓存页</text>
+<rect x="57" y="226" width="205" height="52" rx="10" class="green"/><text x="78" y="259">活动 MemTable</text>
+<rect x="57" y="294" width="205" height="48" rx="10" class="gold"/><text x="78" y="325">WAL / 持久化日志</text>
+<path d="M160 205 L160 224" class="line"/><path d="M160 278 L160 292" class="line"/>
+<rect x="351" y="104" width="215" height="73" rx="12" class="box"/><text x="378" y="136">数据页 / SSTable</text><text x="378" y="159" class="small">持久化的数据文件</text>
+<rect x="351" y="225" width="215" height="73" rx="12" class="purple"/><text x="378" y="257">后台刷盘与合并</text><text x="378" y="280" class="small">检查点、Compaction</text>
+<path d="M262 167 C310 167 310 140 349 140" class="line"/><path d="M262 253 C309 253 309 260 349 260" class="line"/><path d="M458 224 L458 180" class="line"/>
+<rect x="637" y="104" width="225" height="73" rx="12" class="green"/><text x="663" y="136">低延迟读写</text><text x="663" y="159" class="small">缓存命中与顺序追加</text>
+<rect x="637" y="225" width="225" height="73" rx="12" class="gold"/><text x="663" y="257">整理成本</text><text x="663" y="280" class="small">读放大、写放大、空间</text>
+<path d="M566 140 L635 140" class="line"/><path d="M566 261 L635 261" class="line"/>
+<text x="352" y="342" class="small">物理布局决定数据被读写和整理的单位</text>
+</svg>
