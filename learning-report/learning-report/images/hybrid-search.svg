@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" xml:lang="zh-CN" role="img" aria-labelledby="t d" width="360" height="356" viewBox="0 0 360 356">
+  <title id="t">合格商品怎样进入混合排名</title>
+  <desc id="d">预算和库存筛掉 B、C。标题一路从合格商品中取前二 D、E，图片一路取前二 A、D。按商品去重并累加名次贡献，得到 D、A、E。</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0 8 4 0 8Z" fill="#345361"/></marker>
+  </defs>
+  <rect x="1" y="1" width="358" height="354" rx="12" fill="#fafbf9" stroke="#c8d4d0"/>
+  <g fill="none" stroke="#345361" stroke-width="2">
+    <path d="M180 84V98H93V114" marker-end="url(#arrow)"/>
+    <path d="M180 98H267V114" marker-end="url(#arrow)"/>
+    <path d="M93 210V228H180 M267 210V228H180V245" marker-end="url(#arrow)"/>
+  </g>
+  <g font-family="'Sarasa Gothic SC','Noto Sans CJK SC',sans-serif" text-anchor="middle" fill="#142f3c">
+    <rect x="22" y="12" width="316" height="72" rx="8" fill="#e6f2ed" stroke="#33755d"/>
+    <text x="180" y="40" font-size="18" font-weight="bold">价格 ≤ 500 元，库存 &gt; 0</text>
+    <text x="180" y="66" font-size="16">B 超价，C 售罄，留下 A、D、E</text>
+    <rect x="12" y="120" width="162" height="90" rx="8" fill="#fff" stroke="#617b8d"/>
+    <rect x="186" y="120" width="162" height="90" rx="8" fill="#fff" stroke="#617b8d"/>
+    <text x="93" y="146" font-size="18" font-weight="bold">标题全文检索</text>
+    <text x="267" y="146" font-size="18" font-weight="bold">图文向量检索</text>
+    <text x="93" y="171" font-size="15">按词匹配取前二</text>
+    <text x="267" y="171" font-size="15">按相似度取前二</text>
+    <text x="93" y="197" font-size="18" font-weight="bold">D、E</text>
+    <text x="267" y="197" font-size="18" font-weight="bold">A、D</text>
+    <rect x="35" y="252" width="290" height="88" rx="8" fill="#203f50"/>
+    <text x="180" y="280" font-size="18" font-weight="bold" fill="#fff">按商品合并，累加名次贡献</text>
+    <text x="180" y="314" font-size="20" font-weight="bold" fill="#fff">D 第一 · A 第二 · E 第三</text>
+  </g>
+</svg>

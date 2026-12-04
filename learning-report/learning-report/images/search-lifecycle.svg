@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" xml:lang="zh-CN" role="img" aria-labelledby="t d" width="400" height="551" viewBox="0 0 400 551">
+  <title id="t">商品入库、图片维护与顾客查询</title>
+  <desc id="d">商家提交商品，标题进入全文索引，价格库存可用于过滤。主图编码后核对记录身份与源版本再写回，随后进入图片索引。换图提交新任务，重启后恢复记录，缺向量时补算，已有向量时补齐索引。顾客查询在合格商品内匹配标题和当前版本的图片，合并名次并展示商品。</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0 8 4 0 8Z" fill="#345361"/></marker>
+    <style>
+      text{font-family:'Sarasa Gothic SC','Noto Sans CJK SC',sans-serif;text-anchor:middle;fill:#142f3c;font-size:16px}
+      .head{font-size:19px;font-weight:bold}.edge{fill:none;stroke:#345361;stroke-width:2;stroke-linejoin:round;marker-end:url(#arrow)}
+    </style>
+  </defs>
+  <rect x="1" y="1" width="398" height="549" rx="12" fill="#fafbf9" stroke="#c8d4d0"/>
+  <g class="edge">
+    <path d="M96 95V140"/>
+    <path d="M96 116H259V140"/>
+    <path d="M319 102V140" stroke-dasharray="4 3"/>
+    <path d="M31 233V379"/>
+    <path d="M98 233V254"/>
+    <path d="M369 233V379"/>
+    <path d="M151 341V356H98V379"/>
+    <path d="M249 341V356H302V379"/>
+    <path d="M100 442V458H200V470"/>
+    <path d="M300 442V458H200" style="marker-end:none"/>
+  </g>
+  <rect x="10" y="16" width="173" height="79" rx="8" fill="#e6f2ed" stroke="#33755d"/>
+  <text x="96" y="43" class="head">商家提交商品 A</text>
+  <text x="96" y="67">标题、主图</text><text x="96" y="87">价格与库存</text>
+  <rect x="196" y="10" width="194" height="92" rx="8" fill="#fcf3e5" stroke="#ae782f" stroke-dasharray="5 3"/>
+  <text x="293" y="35" class="head">主图维护</text><text x="293" y="60">换图时提交新图与任务</text><text x="293" y="83">重启后恢复记录、补缺项</text>
+  <rect x="10" y="146" width="173" height="87" rx="8" fill="#fff" stroke="#617b8d"/>
+  <text x="96" y="172" class="head">商品行与标题</text>
+  <text x="96" y="197">价格、库存供过滤</text><text x="96" y="219">标题进入全文索引</text>
+  <rect x="195" y="146" width="195" height="87" rx="8" fill="#fff" stroke="#617b8d"/>
+  <text x="292" y="168" class="head">主图向量与索引</text>
+  <text x="292" y="189">缺向量时编码主图</text>
+  <text x="292" y="208">校验身份与版本后写回</text>
+  <text x="292" y="227">已有向量则补齐索引</text>
+  <rect x="46" y="260" width="308" height="81" rx="8" fill="#e6f2ed" stroke="#33755d"/>
+  <text x="200" y="286" class="head">顾客搜索「红色跑鞋」</text>
+  <text x="200" y="310">条件：价格 ≤ 500 元，库存 &gt; 0</text>
+  <text x="200" y="331">在合格商品中取候选</text>
+  <rect x="10" y="385" width="173" height="57" rx="8" fill="#fff" stroke="#617b8d"/>
+  <text x="96" y="409" class="head">标题候选</text><text x="96" y="430">按词匹配</text>
+  <rect x="195" y="385" width="195" height="57" rx="8" fill="#fff" stroke="#617b8d"/>
+  <text x="292" y="409" class="head">图片候选</text><text x="292" y="430">用文字向量比对当前图</text>
+  <rect x="42" y="476" width="316" height="61" rx="8" fill="#203f50"/>
+  <text x="200" y="502" class="head" style="fill:#fff">按商品合并两路排名</text>
+  <text x="200" y="525" style="fill:#fff">侧照有效时，本例展示 D、A</text>
+</svg>

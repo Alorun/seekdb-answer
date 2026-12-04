@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="360" height="388" viewBox="0 0 360 388" role="img" aria-labelledby="title desc" xml:lang="zh-CN">
+  <title id="title">同一建档身份的两次换图与原子写回</title>
+  <desc id="desc">源记录提交第 2 版、第 3 版并分别发出任务。新任务先完成，校验身份与第 3 版通过。旧任务稍后完成，因第 2 版已过期被丢弃。</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0 8 4 0 8Z" fill="#345361"/></marker>
+  </defs>
+  <rect x="1" y="1" width="358" height="386" rx="12" fill="#fafbf9" stroke="#c8d4d0"/>
+  <g fill="none" stroke="#93a9ac" stroke-width="1.5" stroke-dasharray="4 4">
+    <path d="M53 49V369 M180 49V369 M307 49V369"/>
+  </g>
+  <g fill="none" stroke="#345361" stroke-width="2" marker-end="url(#arrow)">
+    <path d="M53 98H177"/><path d="M53 146H304"/><path d="M307 200H56"/><path d="M180 298H56"/>
+  </g>
+  <g font-family="'Sarasa Gothic SC','Noto Sans CJK SC',sans-serif" text-anchor="middle">
+    <g fill="#203f50">
+      <rect x="12" y="14" width="82" height="36" rx="6"/><rect x="139" y="14" width="82" height="36" rx="6"/><rect x="266" y="14" width="82" height="36" rx="6"/>
+    </g>
+    <g fill="#fff" font-size="18" font-weight="bold">
+      <text x="53" y="39">源记录</text><text x="180" y="39">旧任务</text><text x="307" y="39">新任务</text>
+    </g>
+    <g fill="#142f3c" font-size="17" stroke="#fafbf9" stroke-width="5" paint-order="stroke">
+      <text x="115" y="88">提交第 2 版</text><text x="180" y="136">提交第 3 版</text>
+      <text x="181" y="190">第 3 版算完，请求写回</text><text x="116" y="288">第 2 版后算完</text>
+    </g>
+    <rect x="14" y="213" width="265" height="36" rx="6" fill="#e6f2ed" stroke="#33755d"/>
+    <text x="146" y="237" font-size="16" fill="#174f3c">身份与版本匹配  ·  写入 1 行</text>
+    <rect x="14" y="311" width="265" height="36" rx="6" fill="#f9eddd" stroke="#99642d"/>
+    <text x="146" y="335" font-size="16" fill="#74441a">版本 2 已过期  ·  匹配 0 行</text>
+  </g>
+</svg>
