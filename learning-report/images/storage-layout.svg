@@ -12,12 +12,11 @@ text{font-family:"Noto Sans CJK SC","Microsoft YaHei",sans-serif;fill:#17324d;fo
 <rect x="57" y="139" width="205" height="66" rx="10" class="box"/><text x="78" y="168">内存缓冲池</text><text x="78" y="190" class="small">页式引擎中的缓存页</text>
 <rect x="57" y="226" width="205" height="52" rx="10" class="green"/><text x="78" y="259">活动 MemTable</text>
 <rect x="57" y="294" width="205" height="48" rx="10" class="gold"/><text x="78" y="325">WAL / 持久化日志</text>
-<path d="M160 205 L160 224" class="line"/><path d="M160 278 L160 292" class="line"/>
 <rect x="351" y="104" width="215" height="73" rx="12" class="box"/><text x="378" y="136">数据页 / SSTable</text><text x="378" y="159" class="small">持久化的数据文件</text>
 <rect x="351" y="225" width="215" height="73" rx="12" class="purple"/><text x="378" y="257">后台刷盘与合并</text><text x="378" y="280" class="small">检查点、Compaction</text>
 <path d="M262 167 C310 167 310 140 349 140" class="line"/><path d="M262 253 C309 253 309 260 349 260" class="line"/><path d="M458 224 L458 180" class="line"/>
 <rect x="637" y="104" width="225" height="73" rx="12" class="green"/><text x="663" y="136">低延迟读写</text><text x="663" y="159" class="small">缓存命中与顺序追加</text>
 <rect x="637" y="225" width="225" height="73" rx="12" class="gold"/><text x="663" y="257">整理成本</text><text x="663" y="280" class="small">读放大、写放大、空间</text>
 <path d="M566 140 L635 140" class="line"/><path d="M566 261 L635 261" class="line"/>
-<text x="352" y="342" class="small">物理布局决定数据被读写和整理的单位</text>
+<text x="352" y="342" class="small">页式缓冲和 MemTable 是不同的写入路径，均可用日志保障恢复。</text>
 </svg>

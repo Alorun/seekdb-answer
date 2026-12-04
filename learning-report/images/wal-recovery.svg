@@ -8,16 +8,16 @@ text{font-family:"Noto Sans CJK SC","Microsoft YaHei",sans-serif;fill:#17324d;fo
 .dash{stroke:#91a5b7;stroke-width:1.5;stroke-dasharray:6 5;fill:none}
 </style>
 <rect width="100%" height="100%" rx="18" fill="#f7fafc"/><text x="36" y="42" class="title">WAL 持久化顺序与崩溃恢复</text>
-<text x="48" y="95">正常提交路径</text>
+<text x="48" y="95">同步提交后再刷页的情形</text>
 <rect x="43" y="121" width="190" height="76" rx="12" class="blue"/><text x="72" y="153">产生修改</text><text x="65" y="179" class="small">日志记录进入缓冲</text>
 <rect x="283" y="121" width="210" height="76" rx="12" class="gold"/><text x="321" y="153">WAL 持久化</text><text x="307" y="179" class="small">先于对应数据页落盘</text>
 <rect x="545" y="121" width="177" height="76" rx="12" class="green"/><text x="579" y="153">确认提交</text><text x="566" y="179" class="small">同步提交语义下</text>
 <rect x="758" y="121" width="115" height="76" rx="12" class="purple"/><text x="773" y="153">刷页</text><text x="769" y="179" class="small">异步写回</text>
 <path d="M233 159 L280 159" class="line"/><path d="M493 159 L542 159" class="line"/><path d="M722 159 L755 159" class="line"/>
-<text x="48" y="263">故障后恢复路径</text>
+<text x="48" y="263">以 ARIES 为例的恢复路径</text>
 <rect x="43" y="291" width="190" height="78" rx="12" class="box"/><text x="79" y="324">读取检查点</text><text x="65" y="350" class="small">确定日志扫描位置</text>
 <rect x="283" y="291" width="210" height="78" rx="12" class="blue"/><text x="338" y="324">分析日志</text><text x="305" y="350" class="small">确定事务与页面状态</text>
-<rect x="545" y="291" width="177" height="78" rx="12" class="green"/><text x="590" y="324">重做</text><text x="566" y="350" class="small">补齐已提交修改</text>
+<rect x="545" y="291" width="177" height="78" rx="12" class="green"/><text x="590" y="324">重做</text><text x="566" y="350" class="small">补做尚未写入页的变更</text>
 <rect x="758" y="291" width="115" height="78" rx="12" class="gold"/><text x="771" y="324">撤销</text><text x="767" y="350" class="small">未提交事务</text>
 <path d="M233 330 L280 330" class="line"/><path d="M493 330 L542 330" class="line"/><path d="M722 330 L755 330" class="line"/>
 <text x="46" y="416" class="small">检查点缩短重放范围；备份与归档日志用于介质故障和时间点恢复。</text>

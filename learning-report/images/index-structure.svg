@@ -8,14 +8,12 @@ text{font-family:"Noto Sans CJK SC","Microsoft YaHei",sans-serif;fill:#17324d;fo
 .dash{stroke:#91a5b7;stroke-width:1.5;stroke-dasharray:6 5;fill:none}
 </style>
 <rect width="100%" height="100%" rx="18" fill="#f7fafc"/><text x="36" y="42" class="title">B+ 树把键顺序映射为数据位置</text>
-<rect x="335" y="82" width="230" height="65" rx="12" class="purple"/><text x="372" y="121">根页 [ 30 | 70 ]</text>
-<rect x="115" y="208" width="230" height="65" rx="12" class="blue"/><text x="144" y="247">内部页 [ 10 | 20 ]</text>
-<rect x="555" y="208" width="230" height="65" rx="12" class="blue"/><text x="587" y="247">内部页 [ 45 | 60 ]</text>
-<path d="M390 147 L260 205" class="line"/><path d="M510 147 L670 205" class="line"/>
-<rect x="42" y="332" width="258" height="65" rx="12" class="green"/><text x="67" y="371">叶页 [ 3, 8, 12, 18 ]</text>
-<rect x="321" y="332" width="258" height="65" rx="12" class="green"/><text x="348" y="371">叶页 [ 22, 31, 39, 44 ]</text>
-<rect x="600" y="332" width="258" height="65" rx="12" class="green"/><text x="627" y="371">叶页 [ 47, 58, 68, 75 ]</text>
-<path d="M180 273 L170 329" class="line"/><path d="M280 273 L430 329" class="line"/><path d="M670 273 L730 329" class="line"/>
-<path d="M300 365 L319 365" class="line"/><path d="M579 365 L598 365" class="line"/>
-<text x="44" y="425" class="small">点查沿树导航；范围扫描从叶层定位后顺序前进。索引项通常还需关联记录位置。</text>
+<rect x="335" y="100" width="230" height="65" rx="12" class="purple"/><text x="372" y="139">根页 [ 22 | 47 ]</text>
+<rect x="42" y="290" width="258" height="65" rx="12" class="green"/><text x="67" y="329">叶页 [ 3, 8, 12, 18 ]</text>
+<rect x="321" y="290" width="258" height="65" rx="12" class="green"/><text x="348" y="329">叶页 [ 22, 31, 39, 44 ]</text>
+<rect x="600" y="290" width="258" height="65" rx="12" class="green"/><text x="627" y="329">叶页 [ 47, 58, 68, 75 ]</text>
+<path d="M369 165 L171 286" class="line"/><path d="M450 165 L450 286" class="line"/><path d="M531 165 L729 286" class="line"/>
+<text x="226" y="211" class="small">键 &lt; 22</text><text x="463" y="227" class="small">22 ≤ 键 &lt; 47</text><text x="641" y="211" class="small">键 ≥ 47</text>
+<path d="M300 322 L319 322" class="line"/><path d="M579 322 L598 322" class="line"/>
+<text x="44" y="404" class="small">点查沿树导航。范围扫描从对应叶页开始，再按键顺序往后读。</text>
 </svg>

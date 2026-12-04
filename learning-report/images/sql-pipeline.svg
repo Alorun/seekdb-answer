@@ -14,8 +14,8 @@ text{font-family:"Noto Sans CJK SC","Microsoft YaHei",sans-serif;fill:#17324d;fo
 <rect x="600" y="126" width="145" height="95" rx="13" class="gold"/><text x="628" y="165">优化器</text><text x="620" y="193" class="small">统计信息与代价</text>
 <rect x="783" y="126" width="95" height="95" rx="13" class="green"/><text x="798" y="165">执行</text><text x="794" y="193" class="small">算子树</text>
 <path d="M173 174 L208 174" class="line"/><path d="M366 174 L401 174" class="line"/><path d="M562 174 L597 174" class="line"/><path d="M745 174 L780 174" class="line"/>
-<rect x="296" y="277" width="270" height="86" rx="13" class="box"/><text x="323" y="311">访问路径选择</text><text x="318" y="339" class="small">全表扫描 / 索引 / 连接算法</text>
+<rect x="296" y="277" width="270" height="86" rx="13" class="box"/><text x="323" y="311">优化时比较的方案</text><text x="318" y="339" class="small">全表扫描 / 索引 / 连接算法</text>
 <rect x="620" y="277" width="250" height="86" rx="13" class="blue"/><text x="652" y="311">存储引擎</text><text x="644" y="339" class="small">页面、索引、事务可见性</text>
-<path d="M673 221 C673 250 570 247 500 274" class="line"/><path d="M566 320 L617 320" class="line"/><path d="M745 277 C810 250 830 250 830 224" class="line"/>
+<path d="M673 221 C673 250 570 247 500 274" class="line"/><path d="M830 221 L830 274" class="line"/>
 <text x="37" y="409" class="small">基数估计偏差会沿算子树传播，改变连接顺序、内存需求与总执行代价。</text>
 </svg>
