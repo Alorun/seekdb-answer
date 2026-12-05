@@ -32,6 +32,22 @@ namespace sql
 
 typedef ObDMLStmt::TempTableInfo TempTableInfo;
 
+// A recursive CTE must keep being materialized, no matter how many times it is referenced.
+static bool is_recursive_temp_table_info(const TempTableInfo &info)
+{
+  bool is_recursive = false;
+  if (OB_NOT_NULL(info.temp_table_query_) && info.temp_table_query_->is_recursive_union()) {
+    is_recursive = true;
+  }
+  for (int64_t i = 0; !is_recursive && i < info.table_items_.count(); ++i) {
+    const TableItem *table = info.table_items_.at(i);
+    if (OB_NOT_NULL(table) && TableItem::RECURSIVE_CTE == table->cte_type_) {
+      is_recursive = true;
+    }
+  }
+  return is_recursive;
+}
+
 ObTransformTempTable::~ObTransformTempTable()
 {
   if (OB_NOT_NULL(trans_param_)) {
@@ -59,7 +75,12 @@ int ObTransformTempTable::transform_one_stmt(common::ObIArray<ObParentDMLStmt> &
     }
 
     if (OB_SUCC(ret)) {
-      if (OB_FAIL(generate_with_clause(stmt, is_happened))) {
+      if (OB_NOT_NULL(ctx_) && ctx_->is_cte_inline_only_) {
+        // Only CTE inlining is allowed for this statement (it contains full-text search
+        // or approximate vector search and the other rewrite rules are disabled). Do not
+        // extract new common temp tables, only inline the single-reference CTEs below.
+        OPT_TRACE("only inline CTEs, skip temp table extraction");
+      } else if (OB_FAIL(generate_with_clause(stmt, is_happened))) {
       } else {
         trans_happened |= is_happened;
         OPT_TRACE("generate with clause:", is_happened);
@@ -71,7 +92,7 @@ int ObTransformTempTable::transform_one_stmt(common::ObIArray<ObParentDMLStmt> &
       if (OB_FAIL(stmt->collect_temp_table_infos(temp_table_infos))) {
       }
     }
-    if (OB_SUCC(ret)) {
+    if (OB_SUCC(ret) && (OB_ISNULL(ctx_) || !ctx_->is_cte_inline_only_)) {
       if (OB_FAIL(project_pruning(temp_table_infos, is_happened))) {
       } else {
         trans_happened |= is_happened;
@@ -162,10 +183,13 @@ int ObTransformTempTable::try_inline_temp_table(ObDMLStmt *stmt,
   int ret = OB_SUCCESS;
   trans_happened = false;
   ObSQLSessionInfo *session_info = NULL;
+  bool cte_inline_only = false;
   if (OB_ISNULL(ctx_) || OB_ISNULL(ctx_->stmt_factory_) || 
       OB_ISNULL(ctx_->allocator_) || OB_ISNULL(ctx_->expr_factory_) ||
       OB_ISNULL(session_info = ctx_->session_info_)) {
     ret = OB_ERR_UNEXPECTED;
+  } else {
+    cte_inline_only = ctx_->is_cte_inline_only_;
   }
   for (int64_t i = 0; OB_SUCC(ret) && i < temp_table_info.count(); ++i) {
     TempTableInfo &helper = temp_table_info.at(i);
@@ -207,9 +231,14 @@ int ObTransformTempTable::try_inline_temp_table(ObDMLStmt *stmt,
     } else if (ctx_->is_force_inline_) {
       need_inline = true;
       OPT_TRACE("system variable force inline CTE");
-    } else if (1 == helper.table_items_.count()) {
+    } else if (1 == helper.table_items_.count() &&
+               (!cte_inline_only || !is_recursive_temp_table_info(helper))) {
       need_inline = true;
       OPT_TRACE("CTE`s refer once, force inline");
+    } else if (cte_inline_only) {
+      // In inline-only mode only the strict rule above is allowed: a CTE that is
+      // referenced more than once or that is recursive must keep being materialized.
+      OPT_TRACE("keep CTE materialized in inline-only mode");
     } else if (OB_FAIL(check_stmt_can_materialize(helper.temp_table_query_, true, can_materia))) {
     } else if (!can_materia) {
       need_inline = true;
@@ -1946,9 +1975,12 @@ int ObTransformTempTable::need_transform(const common::ObIArray<ObParentDMLStmt>
              is_normal_disabled_transform(stmt)) {
     need_trans = false;
   } else if (!query_hint->has_outline_data()) {
-    // TODO: sean.yyj make the priority of rule hint higher than cost based hint
-    if (OB_FAIL(ObTransformUtils::is_cost_based_trans_enable(ctx_, query_hint->global_hint_,
-                                                             need_trans))) {
+    if (ctx_->is_cte_inline_only_) {
+      // CTE inlining is a pure heuristic rewrite, do not gate it by the cost based
+      // transformation policy so that the single-reference CTE is always inlined.
+      need_trans = true;
+    } else if (OB_FAIL(ObTransformUtils::is_cost_based_trans_enable(ctx_, query_hint->global_hint_,
+                                                                    need_trans))) {
     }
   } else if (NULL == (trans_hint = query_hint->get_outline_trans_hint(ctx_->trans_list_loc_))) {
     /*do nothing*/

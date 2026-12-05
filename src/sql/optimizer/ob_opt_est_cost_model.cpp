@@ -31,6 +31,29 @@ const int64_t ObOptEstCostModel::DEFAULT_MAX_STRING_WIDTH = 64;
 const int64_t ObOptEstCostModel::DEFAULT_FIXED_OBJ_WIDTH = 12;
 const int64_t ObOptEstCostModel::DEFAULT_BATCH_SIZE = 256;
 
+namespace {
+
+// MATCH ... AGAINST predicates are special: when no full-text index can serve them they
+// are evaluated per row through a functional lookup (re-tokenize the document text and
+// probe the inverted index), which is far more expensive than an ordinary comparison.
+bool is_match_functional_lookup_expr(const ObRawExpr *expr)
+{
+  return NULL != expr &&
+         (expr->has_flag(CNT_MATCH_EXPR) || expr->has_flag(IS_MATCH_EXPR));
+}
+
+// Whether any qual in the list is (or contains) a MATCH ... AGAINST predicate.
+bool contains_match_functional_lookup(const ObIArray<ObRawExpr *> &quals)
+{
+  bool found = false;
+  for (int64_t i = 0; !found && i < quals.count(); ++i) {
+    found = is_match_functional_lookup_expr(quals.at(i));
+  }
+  return found;
+}
+
+} // namespace
+
 int ObCostTableScanInfo::assign(const ObCostTableScanInfo &est_cost_info)
 {
   int ret = OB_SUCCESS;
@@ -1225,6 +1248,41 @@ int ObOptEstCostModel::cost_basic_table(const ObCostTableScanInfo &est_cost_info
     // calc one parallel scan cost
     cost *= part_cnt_per_dop;
     OPT_TRACE_COST_MODEL(KV(cost), "*=", KV(part_cnt_per_dop));
+    // FTS calibration: a primary table scan that has to evaluate MATCH ... AGAINST through
+    // a functional lookup must re-tokenize every scanned row and probe the inverted index,
+    // which is much more expensive than what the generic per-qual model assumes, but only
+    // the rows surviving the other predicates reach that evaluation. Bound the estimate by
+    // (scanned rows * base row cost) + (surviving rows * functional lookup cost) so that:
+    //   * without a selective filter the plan is correctly considered expensive and the
+    //     TEXT RETRIEVAL SCAN wins (measured 9.2ms vs 5.5ms);
+    //   * with a selective filter (e.g. JSON_CONTAINS(tags,'"1pct"')) the functional
+    //     lookup only runs on a few rows, so the range scan stays the cheaper plan
+    //     (measured 1.4ms vs 6.1ms).
+    if (OB_SUCC(ret) &&
+        !est_cost_info.index_meta_info_.is_fulltext_index_ &&
+        !est_cost_info.index_meta_info_.is_index_back_ &&
+        est_cost_info.index_id_ == est_cost_info.ref_table_id_ &&
+        (contains_match_functional_lookup(est_cost_info.postfix_filters_) ||
+         contains_match_functional_lookup(est_cost_info.table_filters_))) {
+      const double scanned_rows = row_count;
+      if (scanned_rows > 0 && part_count > 0) {
+        double survival = est_cost_info.postfix_filter_sel_ * est_cost_info.table_filter_sel_;
+        survival = std::max(0.0, std::min(1.0, survival));
+        const double cpu_speed = sys_stat_.get_cpu_speed() > 0
+            ? static_cast<double>(sys_stat_.get_cpu_speed())
+            : static_cast<double>(DEFAULT_CPU_SPEED);
+        const double func_lookup_per_row = VECTOR_FTS_FUNCTIONAL_LOOKUP_PER_ROW_COST / cpu_speed;
+        const double base_scan_per_row = VECTOR_FTS_SCAN_PER_ROW_COST / cpu_speed;
+        const double bounded_cost =
+            scanned_rows * (base_scan_per_row + survival * func_lookup_per_row);
+        if (bounded_cost < cost) {
+          OPT_TRACE_COST_MODEL("fts functional lookup bound:", KV(bounded_cost), "=",
+                               KV(scanned_rows), "* (", KV(base_scan_per_row), "+",
+                               KV(survival), "*", KV(func_lookup_per_row), ")");
+          cost = bounded_cost;
+        }
+      }
+    }
   }
   return ret;
 }
@@ -1251,6 +1309,111 @@ int ObOptEstCostModel::cost_index_back(const ObCostTableScanInfo &est_cost_info,
                                         row_count,
                                         limit_count,
                                         index_back_cost))) {
+  }
+  return ret;
+}
+
+int ObOptEstCostModel::cost_fulltext_index_scan(const ObCostTableScanInfo &est_cost_info,
+                                               double row_count,
+                                               double &index_scan_cost)
+{
+  int ret = OB_SUCCESS;
+  index_scan_cost = 0.0;
+  // Full-text index phase one: For every token, we need to:
+  // 1. Scan inv_index twice with [token, token] as range to calculate an aggregate function;
+  // 2. Full table scan doc_id_rowkey_index, calculate an aggregate function;
+  // 3. Use the filtered doc_id to do a back-table lookup on doc_id_rowkey_index
+  //
+  // The inverted index work is priced on a copy of the cost info that keeps only the index
+  // columns and no filters. The base-table column projection and the residual predicates
+  // are charged explicitly below with calibrated costs, because the generic project model
+  // prices JSON/LOB columns with not yet measured placeholder constants (36.7/24.3 per row
+  // for random access), which over-estimates the TEXT RETRIEVAL SCAN by more than an order
+  // of magnitude.
+  //
+  // `row_count` is the number of inverted-index rows (postings) covered by the token
+  // ranges. A document contributes one posting per token, so the number of documents is
+  // bounded by the base table row count: the doc_id mapping scan, the per-token aggregation
+  // and the mapping-index back lookup are document level work and must be bounded by the
+  // table row count instead of the posting count. Charging them per posting is what made
+  // the TEXT RETRIEVAL SCAN estimate ~16x larger than measured.
+  ObCostTableScanInfo index_only_info(est_cost_info.table_id_,
+                                      est_cost_info.ref_table_id_,
+                                      est_cost_info.index_id_);
+  const ObTableMetaInfo *table_meta_info = est_cost_info.table_meta_info_;
+  const double table_row_count = (NULL != table_meta_info && table_meta_info->table_row_count_ > 0)
+                                 ? static_cast<double>(table_meta_info->table_row_count_)
+                                 : row_count;
+  const double doc_row_count = std::min(row_count, table_row_count);
+  if (OB_FAIL(index_only_info.assign(est_cost_info))) {
+  } else {
+    index_only_info.access_column_items_.reset();
+    index_only_info.postfix_filters_.reset();
+    index_only_info.table_filters_.reset();
+    double inv_index_range_scan_cost = 0;
+    double doc_id_full_scan_cost = 0;
+    double doc_id_index_back_cost = 0;
+    if (OB_FAIL(cost_range_scan(index_only_info,
+                                true,
+                                row_count,
+                                inv_index_range_scan_cost))) {
+    } else if (OB_FAIL(cost_range_scan(index_only_info,
+                                       true,
+                                       doc_row_count,
+                                       doc_id_full_scan_cost))) {
+    } else if (OB_FAIL(cost_range_get(index_only_info,
+                                      true,
+                                      doc_row_count,
+                                      doc_id_index_back_cost))) {
+    }
+    // Residual (non-MATCH) predicates are evaluated once per matched document after the
+    // relevance scores are produced; they can not reduce the number of postings that must
+    // be consumed, and every matched document has to be checked against every residual
+    // predicate, so do not discount them by their position in the filter list.
+    double residual_filter_cost = 0;
+    if (OB_SUCC(ret)) {
+      double residual_per_doc_cost = 0.0;
+      const ObIArray<ObRawExpr *> *filter_lists[2] = {
+          &est_cost_info.postfix_filters_, &est_cost_info.table_filters_};
+      for (int64_t k = 0; OB_SUCC(ret) && k < 2; ++k) {
+        const ObIArray<ObRawExpr *> &filters = *filter_lists[k];
+        for (int64_t i = 0; OB_SUCC(ret) && i < filters.count(); ++i) {
+          const ObRawExpr *qual = filters.at(i);
+          if (OB_ISNULL(qual)) {
+            ret = OB_ERR_UNEXPECTED;
+          } else if (is_match_functional_lookup_expr(qual)) {
+            // the MATCH predicate is already applied by the full-text index scan itself
+          } else {
+            // the resolver wraps non boolean-returning predicates into an inner T_OP_BOOL,
+            // strip it so that the real predicate (e.g. JSON_CONTAINS) is priced
+            while (NULL != qual && T_OP_BOOL == qual->get_expr_type() &&
+                   1 == qual->get_param_count()) {
+              qual = qual->get_param_expr(0);
+            }
+            double one_qual_cost = 0.0;
+            if (OB_ISNULL(qual)) {
+              ret = OB_ERR_UNEXPECTED;
+            } else if (OB_FAIL(cost_one_qual(qual, one_qual_cost))) {
+            } else {
+              residual_per_doc_cost += one_qual_cost;
+            }
+          }
+        }
+      }
+      if (OB_SUCC(ret) && residual_per_doc_cost > 0.0) {
+        residual_filter_cost = doc_row_count * residual_per_doc_cost;
+      }
+    }
+    if (OB_SUCC(ret)) {
+      double aggregation_cost =
+          (row_count + doc_row_count) * cost_params_.get_per_aggr_func_cost(sys_stat_);
+      index_scan_cost = 2 * inv_index_range_scan_cost + doc_id_full_scan_cost +
+                        aggregation_cost + doc_id_index_back_cost +
+                        residual_filter_cost;
+      OPT_TRACE_COST_MODEL(KV(index_scan_cost), "= fts(posting:", KV(row_count),
+                           ", doc:", KV(doc_row_count), ", residual:",
+                           KV(residual_filter_cost), ")");
+    }
   }
   return ret;
 }
@@ -1283,31 +1446,8 @@ int ObOptEstCostModel::cost_row_store_index_scan(const ObCostTableScanInfo &est_
     double spatial_cost = row_count *  cost_params_.get_spatial_per_row_cost(sys_stat_);
     index_scan_cost += spatial_cost;
     OPT_TRACE_COST_MODEL(KV(index_scan_cost), "+=", KV(spatial_cost));
-  } else if (est_cost_info.index_meta_info_.is_fulltext_index_) {
-    // Full-text index phase one: For every token, we need to:
-    // 1. Scan inv_index twice with [token, token] as range to calculate an aggregate function;
-    // 2. Full table scan doc_id_rowkey_index, calculate an aggregate function;
-    // 3. Use the filtered doc_id to do a back-table lookup on doc_id_rowkey_index
-    double inv_index_range_scan_cost = 0;
-    double doc_id_full_scan_cost = 0;
-    double doc_id_index_back_cost = 0;
-    if (OB_FAIL(cost_range_scan(est_cost_info,
-                                true,
-                                row_count,
-                                inv_index_range_scan_cost))) {
-    } else if (OB_FAIL(cost_range_scan(est_cost_info,
-                                       true,
-                                       row_count,
-                                       doc_id_full_scan_cost))) {
-    } else if (OB_FAIL(cost_range_get(est_cost_info,
-                                      true,
-                                      row_count,
-                                      doc_id_index_back_cost))) {
-    }
-    double aggregation_cost = (row_count + row_count) * cost_params_.get_per_aggr_func_cost(sys_stat_);
-    double fulltext_scan_cost = 2 * inv_index_range_scan_cost + doc_id_full_scan_cost + 
-                                aggregation_cost + doc_id_index_back_cost;
-    index_scan_cost = fulltext_scan_cost;
+  } else if (est_cost_info.index_meta_info_.is_fulltext_index_ &&
+             OB_FAIL(cost_fulltext_index_scan(est_cost_info, row_count, index_scan_cost))) {
   }
   return ret;
 }
@@ -1321,13 +1461,34 @@ int ObOptEstCostModel::cost_row_store_index_back(const ObCostTableScanInfo &est_
   double network_cost = 0.0;
   // calc real index back row count
   double index_back_row_count = row_count * est_cost_info.postfix_filter_sel_;
+  // A full-text index is scanned by postings, but the base table is only fetched once per
+  // matched document, and the number of documents can not exceed the base table row count.
+  if (est_cost_info.index_meta_info_.is_fulltext_index_ &&
+      NULL != est_cost_info.table_meta_info_ &&
+      est_cost_info.table_meta_info_->table_row_count_ > 0) {
+    index_back_row_count = std::min(index_back_row_count,
+        static_cast<double>(est_cost_info.table_meta_info_->table_row_count_));
+  }
   if (est_cost_info.table_filters_.empty() && limit_count >= 0.0) {
     index_back_row_count = std::min(index_back_row_count, limit_count);
   }
-  if (OB_FAIL(cost_range_get(est_cost_info,
-                             false,
-                             index_back_row_count,
-                             index_back_cost))) {
+  if (est_cost_info.index_meta_info_.is_fulltext_index_) {
+    // FTS calibration: the generic random-access project model prices every JSON/LOB
+    // column with the not yet measured placeholder constants, so reusing it here makes
+    // the TEXT RETRIEVAL SCAN estimate ~16x larger than measured (89.5ms vs 5.5ms).
+    // The scan fetches the base table once per matched document; price that lookup
+    // directly with the measured per-document cost instead.
+    const double cpu_speed = sys_stat_.get_cpu_speed() > 0
+        ? static_cast<double>(sys_stat_.get_cpu_speed())
+        : static_cast<double>(DEFAULT_CPU_SPEED);
+    const double index_back_per_row = VECTOR_FTS_INDEX_BACK_PER_ROW_COST / cpu_speed;
+    index_back_cost = index_back_row_count * index_back_per_row;
+    OPT_TRACE_COST_MODEL(KV(index_back_cost), "=", KV(index_back_row_count), "*",
+                         KV(index_back_per_row));
+  } else if (OB_FAIL(cost_range_get(est_cost_info,
+                                    false,
+                                    index_back_row_count,
+                                    index_back_cost))) {
   } else if (est_cost_info.index_meta_info_.is_global_index_ &&
              OB_FAIL(cost_global_index_back_with_rp(index_back_row_count,
                                                     est_cost_info,

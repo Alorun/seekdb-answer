@@ -82,6 +82,7 @@ struct ObTransformerCtx
     is_groupby_placement_enabled_(true),
     is_force_inline_(false),
     is_force_materialize_(false),
+    is_cte_inline_only_(false),
     push_down_filters_(),
     iteration_level_(0),
     cbqt_policy_(TransPolicy::DISABLE_TRANS),
@@ -154,6 +155,11 @@ struct ObTransformerCtx
   bool is_groupby_placement_enabled_;
   bool is_force_inline_;
   bool is_force_materialize_;
+  // Only CTE inlining is allowed for the statement. It is used by statements that
+  // contain full-text search or approximate vector search, whose other rewrite rules
+  // are disabled: the temp table rule may only inline single-reference CTEs and must
+  // not extract new common temp tables.
+  bool is_cte_inline_only_;
 
   ObSEArray<ObRawExpr*, 8, common::ModulePageAllocator, true> push_down_filters_;
   uint64_t iteration_level_;

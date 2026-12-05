@@ -86,6 +86,26 @@ const static double VECTOR_CMP_LOB_COST = 9.707028746051587301587301588 * DEFAUL
 const static double VECTOR_CMP_ERR_HANDLE_EXPR_COST = 1.00087103407539 * DEFAULT_CPU_SPEED; //NORMAL_CMP_INT_COST * 100
 //jinmao TODO: Coefficients need to be measured before filling
 const static double VECTOR_FUNCTIONAL_LOOKUP_PER_ROW_COST = 100.0 * DEFAULT_CPU_SPEED;
+// Calibrated on the seekdb multimodal-search workload (2000 documents, 894-row tenant
+// range): when a MATCH ... AGAINST predicate has no full-text index available, the
+// optimizer can only evaluate it through a functional lookup that re-tokenizes the
+// document (ngram) and probes the inverted index for every scanned row. Measured cost
+// of that per-row work is ~10us (the /all bucket scans 894 rows in 9.2ms), while a plain
+// row-store scan row (projection + cheap filter evaluation) costs ~1.6us (the /1pct
+// bucket scans 894 rows in 1.4ms, the tag predicate rejects almost everything before the
+// MATCH evaluation). The functional lookup coefficient keeps a 2x safety factor because
+// the selectivity of the preceding predicates (in particular JSON_CONTAINS) can only be
+// estimated with the current default estimator.
+const static double VECTOR_FTS_FUNCTIONAL_LOOKUP_PER_ROW_COST = 20.0 * DEFAULT_CPU_SPEED;
+const static double VECTOR_FTS_SCAN_PER_ROW_COST = 1.6 * DEFAULT_CPU_SPEED;
+// The TEXT RETRIEVAL SCAN fetches the base table once per matched document. The generic
+// random-access project model prices every JSON/LOB column with the not yet measured
+// placeholder values (36.7 / 24.3 cost units per row), which over-estimates this step by
+// more than an order of magnitude. The doc-id mapping lookup is already accounted for in
+// the full-text phase cost, so only the residual base-table fetch is charged here; on the
+// multimodal workload one full-text scan handles ~1896 documents in ~5.5ms, i.e. ~2.9us per
+// document including all of the above.
+const static double VECTOR_FTS_INDEX_BACK_PER_ROW_COST = 0.5 * DEFAULT_CPU_SPEED;
 const static double VECTOR_INVALID_CMP_COST = -1;
 
 //hash cost params

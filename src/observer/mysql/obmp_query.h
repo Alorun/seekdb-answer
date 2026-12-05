@@ -98,6 +98,52 @@ private:
   void check_is_trans_ctrl_cmd(const ObString &sql,
                                bool &is_trans_ctrl_cmd,
                                stmt::StmtType &stmt_type);
+  // Conservative fast path for the fixed set of plain session-variable
+  // statements that short-connection clients issue before every query:
+  //   SET SESSION time_zone='<literal>'
+  //   SET SESSION sql_mode='<literal>'
+  //   SET SESSION ob_query_timeout=<int literal>
+  //   SET SESSION ob_trx_timeout=<int literal>
+  //   SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ
+  // Only an exact keyword sequence plus a plain literal is accepted; any other
+  // shape (multi statement, comment, expression, user variable, unknown
+  // variable, extra assignment, other isolation level ...) makes the caller
+  // fall back to the regular parse/resolve/execute path.
+  struct SetSessionFastInfo
+  {
+    enum VarKind
+    {
+      NONE = 0,
+      TIME_ZONE,
+      SQL_MODE,
+      OB_QUERY_TIMEOUT,
+      OB_TRX_TIMEOUT,
+      TX_ISOLATION,
+    };
+    SetSessionFastInfo() : kind_(NONE), var_name_(), str_val_(), int_val_(0) {}
+    void reset()
+    {
+      kind_ = NONE;
+      var_name_.reset();
+      str_val_.reset();
+      int_val_ = 0;
+    }
+    bool is_valid() const { return NONE != kind_; }
+    VarKind kind_;
+    // lower case variable name, mirrors the resolver which lower cases it
+    common::ObString var_name_;
+    // string literal without the quoting characters, points into the request
+    // packet buffer and thus stays valid for the lifetime of the statement
+    common::ObString str_val_;
+    int64_t int_val_;
+  };
+  void check_is_set_session_fast_cmd(const common::ObString &sql,
+                                     SetSessionFastInfo &info) const;
+  int do_process_set_session_fast(sql::ObSQLSessionInfo &session,
+                                  const SetSessionFastInfo &info,
+                                  bool has_more_result,
+                                  bool &need_disconnect,
+                                  bool &handled);
 
   void update_audit_info(const ObWaitEventStat &total_wait_desc,
                          ObAuditRecordData &record);

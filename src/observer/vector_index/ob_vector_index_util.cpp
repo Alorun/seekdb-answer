@@ -6049,6 +6049,23 @@ int ObVectorIndexUtil::set_vector_index_param(const ObTableSchema *&vec_index_sc
   int ret = OB_SUCCESS;
   if (OB_FAIL(vec_extra_info.set_vec_param_info(vec_index_schema))) {
   } else {
+    // The adaptive PRE-FILTER budget (ObVecIdxExtraInfo::get_hnsw_pre_filter_row_limit)
+    // scales with the vector width, but DIM is not necessarily spelled out in the
+    // index DDL (e.g. CREATE VECTOR INDEX ... WITH(distance=cosine,type=hnsw,lib=vsag)).
+    // Backfill it from the vector column's extended type info when the index
+    // parameters do not carry it, otherwise the width-aware budget silently
+    // degrades to the legacy 20000-row cap on wide-vector tables.
+    if (vec_extra_info.vector_index_param_.dim_ <= 0 && OB_NOT_NULL(vec_index_schema)) {
+      int64_t index_dim = 0;
+      if (OB_FAIL(ObVectorIndexUtil::get_vector_index_column_dim(*vec_index_schema, index_dim))) {
+        // Best effort only: without the dimension we keep the legacy budget,
+        // which is correct, just less adaptive. Do not fail the plan.
+        LOG_TRACE("failed to get vector index column dim for adaptive budget", K(ret), KPC(vec_index_schema));
+        ret = OB_SUCCESS;
+      } else if (index_dim > 0) {
+        vec_extra_info.vector_index_param_.dim_ = index_dim;
+      }
+    }
     vec_extra_info.set_selectivity(selectivity);
     // for optimize, distance expr just for order by needn't calculate
     // using vsag calc result is ok
@@ -6079,7 +6096,16 @@ int ObVectorIndexUtil::set_adaptive_try_path(ObVecIdxExtraInfo& vc_info, const b
       }
     }
   } else if (vc_info.adaptive_try_path_ == ObVecIdxAdaTryPath::VEC_PATH_UNCHOSEN) {
-    if (output_row_count <= ObVecIdxExtraInfo::MAX_HNSW_BRUTE_FORCE_SIZE) {
+    // The exhaustive PRE-FILTER path scans the whole rowkey range, projects the
+    // vector column of every scanned row (the SQL always carries
+    // "<vec_col> IS NOT NULL") and computes the exact distance of every
+    // qualifying row.  The old unconditional 20000-row cap ignored the vector
+    // width, so a 512/1024-dim table with a few tens of thousands of rows was
+    // turned into a full-range brute force.  Scale the cap with the vector
+    // dimension (see ObVecIdxExtraInfo::get_hnsw_pre_filter_row_limit); for
+    // narrow vectors (e.g. the 4-dim development fixture) the cap is still
+    // exactly MAX_HNSW_BRUTE_FORCE_SIZE, so existing plans do not change.
+    if (output_row_count <= static_cast<double>(vc_info.get_hnsw_pre_filter_row_limit())) {
       vc_info.adaptive_try_path_ = ObVecIdxAdaTryPath::VEC_INDEX_PRE_FILTER;
     } else if (is_primary_idx) {
       vc_info.adaptive_try_path_ = (output_row_count < ObVecIdxExtraInfo::MAX_HNSW_PRE_ROW_CNT_WITH_ROWKEY

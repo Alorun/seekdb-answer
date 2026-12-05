@@ -536,8 +536,20 @@ int ObTransformerImpl::choose_rewrite_rules(ObDMLStmt *stmt, uint64_t &need_type
   } else if (OB_FAIL(check_stmt_functions(stmt, func))) {
   } else if (OB_FAIL(check_temp_table_functions(stmt, func))) {
   } else {
+    ctx_->is_cte_inline_only_ = false;
     if (func.contain_geometry_values_ || func.contain_fulltext_search_ || func.contain_vec_index_approx_) {
       disable_list = ObTransformRule::ALL_TRANSFORM_RULES;
+      if (!func.contain_geometry_values_ &&
+          (func.contain_fulltext_search_ || func.contain_vec_index_approx_) &&
+          func.has_single_ref_cte_) {
+        // Full-text search and approximate vector search queries keep all rewrite rules
+        // disabled, but a single-reference deterministic non-recursive CTE still has no
+        // reason to be materialized into a temp table. Only when such a CTE exists, enable
+        // the temp table rule in its inline-only mode: it may inline the CTE and must not
+        // extract new common temp tables, so the fts/vec index plan is kept as is.
+        disable_list &= ~(1ULL << TEMP_TABLE_OPTIMIZATION);
+        ctx_->is_cte_inline_only_ = true;
+      }
     }
     if (func.contain_enum_set_values_) {
       uint64_t enum_set_enable_list = 0;
@@ -603,6 +615,12 @@ int ObTransformerImpl::check_temp_table_functions(ObDMLStmt *stmt, StmtFunc &fun
   } else if (OB_ISNULL(stmt)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(stmt->collect_temp_table_infos(temp_table_infos))) {
+  }
+  for (int64_t i = 0; OB_SUCC(ret) && i < temp_table_infos.count(); ++i) {
+    if (1 == temp_table_infos.at(i).table_items_.count()) {
+      func.has_single_ref_cte_ = true;
+      break;
+    }
   }
   for(int64_t i = 0; OB_SUCC(ret) && !func.all_found() && i < temp_table_infos.count(); ++i) {
     ObDMLStmt *child_stmt = temp_table_infos.at(i).temp_table_query_;

@@ -29,6 +29,9 @@
 #include "observer/omt/ob_server_runtime.h"
 #include "observer/ob_server.h"
 #include "sql/monitor/show_trace/ob_show_trace.h"
+#include "sql/engine/ob_exec_context.h"
+#include "sql/session/ob_system_variable.h"
+#include "lib/charset/ob_charset.h"
 
 using namespace oceanbase::rpc;
 using namespace oceanbase::obmysql;
@@ -38,6 +41,219 @@ using namespace oceanbase::share;
 using namespace oceanbase::share::schema;
 using namespace oceanbase::trace;
 using namespace oceanbase::sql;
+
+namespace
+{
+// ---------------------------------------------------------------------------
+// Conservative, allocation free scanner used by the short-connection control
+// statement fast paths. The evaluation client issues a fixed set of plain
+// control statements before every query:
+//   connect -> 5 x SET SESSION -> START TRANSACTION WITH CONSISTENT SNAPSHOT
+//   -> snapshot SELECT -> search SQL -> ROLLBACK -> disconnect
+// Parsing / resolving / executing those statements through the bison based
+// pipeline dominates their DB CPU. The helpers below only recognize the exact
+// keyword sequence plus one plain literal. Anything else (multi statement,
+// comment, hint, expression, user variable, charset introducer, unknown
+// variable, extra assignment, unexpected trailing bytes ...) is rejected and
+// makes the caller fall back to the regular parse path, so error codes and
+// boundary behavior stay identical to the normal pipeline.
+// ---------------------------------------------------------------------------
+const int64_t MAX_FAST_CTRL_SQL_LEN = 64;
+
+inline bool is_sql_blank(const char c)
+{
+  return ' ' == c || '\t' == c || '\n' == c || '\r';
+}
+
+inline char to_lower_ascii(const char c)
+{
+  return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+}
+
+inline bool is_identifier_char(const char c)
+{
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+      || (c >= '0' && c <= '9') || '_' == c;
+}
+
+class FastCtrlSqlScanner
+{
+public:
+  FastCtrlSqlScanner(const char *ptr, const int64_t len)
+    : ptr_(ptr), len_(len), pos_(0) {}
+  void skip_blank()
+  {
+    while (pos_ < len_ && is_sql_blank(ptr_[pos_])) {
+      ++pos_;
+    }
+  }
+  // returns true when at least one blank character was consumed
+  bool skip_blank_required()
+  {
+    const int64_t start = pos_;
+    skip_blank();
+    return pos_ > start;
+  }
+  bool at_end() const { return pos_ >= len_; }
+  // Matches one keyword case insensitively. The keyword must be followed by a
+  // blank or by the end of the statement, so that e.g. "sets" or "setx" are
+  // not accepted.
+  bool match_keyword(const char *keyword)
+  {
+    int64_t i = 0;
+    for (; '\0' != keyword[i]; ++i) {
+      if (pos_ + i >= len_ || to_lower_ascii(ptr_[pos_ + i]) != keyword[i]) {
+        return false;
+      }
+    }
+    if (0 == i) {
+      return false;
+    }
+    if (pos_ + i < len_ && !is_sql_blank(ptr_[pos_ + i])) {
+      return false;
+    }
+    pos_ += i;
+    return true;
+  }
+  bool match_char(const char expected)
+  {
+    if (pos_ < len_ && expected == ptr_[pos_]) {
+      ++pos_;
+      return true;
+    }
+    return false;
+  }
+  bool read_identifier(oceanbase::common::ObString &identifier)
+  {
+    const int64_t start = pos_;
+    while (pos_ < len_ && is_identifier_char(ptr_[pos_])) {
+      ++pos_;
+    }
+    if (pos_ == start) {
+      return false;
+    }
+    identifier.assign_ptr(ptr_ + start, static_cast<int32_t>(pos_ - start));
+    return true;
+  }
+  // Reads one single quoted literal and stops at the first closing quote.
+  // Escaped / doubled quotes and string introducers are therefore rejected by
+  // the caller's content validation or leave trailing garbage behind. Only the
+  // single quote character is accepted: under sql_mode ANSI_QUOTES a double
+  // quoted token is an identifier rather than a string literal, so such forms
+  // are left to the regular parser.
+  bool read_quoted_literal(oceanbase::common::ObString &literal)
+  {
+    if (pos_ >= len_) {
+      return false;
+    }
+    if ('\'' != ptr_[pos_]) {
+      return false;
+    }
+    ++pos_;
+    const int64_t start = pos_;
+    while (pos_ < len_ && '\'' != ptr_[pos_]) {
+      ++pos_;
+    }
+    if (pos_ >= len_) {
+      return false;
+    }
+    literal.assign_ptr(ptr_ + start, static_cast<int32_t>(pos_ - start));
+    ++pos_;
+    return true;
+  }
+  bool read_unsigned_integer(int64_t &value)
+  {
+    const int64_t start = pos_;
+    int64_t result = 0;
+    bool overflow = false;
+    while (pos_ < len_ && ptr_[pos_] >= '0' && ptr_[pos_] <= '9') {
+      const int64_t digit = ptr_[pos_] - '0';
+      if (result > (INT64_MAX - digit) / 10) {
+        overflow = true;
+      } else {
+        result = result * 10 + digit;
+      }
+      ++pos_;
+    }
+    if (pos_ == start || overflow) {
+      return false;
+    }
+    // Leading zeros are left to the regular parser so that the accepted
+    // literal shape never differs from the parser's interpretation.
+    if (pos_ - start > 1 && '0' == ptr_[start]) {
+      return false;
+    }
+    value = result;
+    return true;
+  }
+private:
+  const char *ptr_;
+  int64_t len_;
+  int64_t pos_;
+};
+
+// Only plain, unescaped ASCII literals are accepted for sql_mode. Everything
+// else falls back to the regular parser.
+bool is_safe_sql_mode_literal(const oceanbase::common::ObString &literal)
+{
+  if (literal.length() > MAX_FAST_CTRL_SQL_LEN) {
+    return false;
+  }
+  for (int64_t i = 0; i < literal.length(); ++i) {
+    const char c = literal.ptr()[i];
+    if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+          || (c >= '0' && c <= '9') || '_' == c || ',' == c || ' ' == c)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Same for time_zone: named zones such as "Asia/Singapore" and offsets such as
+// "+00:00" are plain ASCII. Anything else (escapes, high bit bytes, spaces)
+// falls back to the regular parser.
+bool is_safe_time_zone_literal(const oceanbase::common::ObString &literal)
+{
+  if (literal.length() > MAX_FAST_CTRL_SQL_LEN) {
+    return false;
+  }
+  for (int64_t i = 0; i < literal.length(); ++i) {
+    const char c = literal.ptr()[i];
+    if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+          || (c >= '0' && c <= '9') || '_' == c || '/' == c
+          || '+' == c || '-' == c || ':' == c)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Mirrors ObVariableSetExecutor::check_and_convert_sys_var() with only the
+// public ObBasicSysVar interfaces, because the SQL command executor header is
+// private to the SQL module and must not be included from the observer module.
+// Only SESSION scope assignments are supported by the fast path, so the
+// GLOBAL/NEXT_TRANS branches of the original helper are not needed.
+// Note: this is a namespace scope (not a member function) definition, so the
+// nested namespaces are spelled out explicitly instead of relying on the
+// class scope lookup used by the ObMPQuery member definitions below.
+int check_and_convert_session_var_fast(oceanbase::sql::ObExecContext &ctx,
+                                       const oceanbase::sql::ObSetVar &set_var,
+                                       oceanbase::sql::ObBasicSysVar &sys_var,
+                                       const oceanbase::common::ObObj &in_val,
+                                       oceanbase::common::ObObj &out_val)
+{
+  int ret = OB_SUCCESS;
+  if (sys_var.is_readonly()) {
+    ret = OB_ERR_INCORRECT_GLOBAL_LOCAL_VAR;
+  } else if (!sys_var.is_session_scope()) {
+    ret = OB_ERR_GLOBAL_VARIABLE;
+  } else if (OB_FAIL(sys_var.check_update_type(set_var, in_val))) {
+  } else if (OB_FAIL(sys_var.check_and_convert(ctx, set_var, in_val, out_val))) {
+  }
+  return ret;
+}
+} // end of anonymous namespace
+
 ObMPQuery::ObMPQuery(const oceanbase::share::ObGlobalContext &gctx)
     : ObMPBase(gctx),
       single_process_timestamp_(0),
@@ -365,11 +581,19 @@ int ObMPQuery::process_single_stmt(const ObMultiStmtItem &multi_stmt_item,
     ObThreadLogLevelUtils::init(session.get_log_id_level_map());
     bool is_trans_ctrl_cmd = false;
     bool do_trans_ctrl_opt = false;
+    bool do_set_session_opt = false;
     stmt::StmtType stmt_type = stmt::T_NONE;
+    SetSessionFastInfo set_session_info;
     if (!ERRSIM_BEGIN_COMMIT_OPT_DISABLE && !multi_stmt_item.is_part_of_multi_stmt()) {
       check_is_trans_ctrl_cmd(multi_stmt_item.get_sql(), is_trans_ctrl_cmd, stmt_type);
       if (is_trans_ctrl_cmd) {
         do_trans_ctrl_opt = true;
+      } else {
+        // Plain literal only SET SESSION forms used by short connection
+        // clients. Anything not recognized exactly falls back to the regular
+        // parse / resolve / execute path below.
+        check_is_set_session_fast_cmd(multi_stmt_item.get_sql(), set_session_info);
+        do_set_session_opt = set_session_info.is_valid();
       }
     }
 
@@ -401,6 +625,25 @@ int ObMPQuery::process_single_stmt(const ObMultiStmtItem &multi_stmt_item,
                                       async_resp_used,
                                       need_disconnect,
                                       stmt_type);
+          ctx_.clear();
+        } else if (do_set_session_opt && first_exec_sql) {
+          bool handled = false;
+          ret = do_process_set_session_fast(session,
+                                            set_session_info,
+                                            has_more_result,
+                                            need_disconnect,
+                                            handled);
+          if (OB_SUCC(ret) && !handled) {
+            // The fast path only accepts the exact literal forms. When it
+            // declines (or an internal precondition failed) the statement is
+            // executed by the regular pipeline without any side effect.
+            need_disconnect = true;
+            ret = do_process(session,
+                             has_more_result,
+                             force_sync_resp,
+                             async_resp_used,
+                             need_disconnect);
+          }
           ctx_.clear();
         } else if (OB_LIKELY(first_exec_sql)) {
           ret = do_process(session,
@@ -528,25 +771,337 @@ void ObMPQuery::check_is_trans_ctrl_cmd(const ObString &sql,
                                         stmt::StmtType &stmt_type)
 {
   is_trans_ctrl_cmd = false;
-  const uint32_t cmd_len = sql.length();
-  if (5 <= cmd_len && cmd_len <=8) {
-    if (cmd_len == 5) {
-      if (0 == sql.case_compare("begin")) {
-        is_trans_ctrl_cmd = true;
-        stmt_type = stmt::T_START_TRANS;
-      }
-    } else if (cmd_len == 6) {
-      if (0 == sql.case_compare("commit")) {
-        is_trans_ctrl_cmd = true;
-        stmt_type = stmt::T_END_TRANS;
-      }
-    } else if (cmd_len == 8) {
-      if (0 == sql.case_compare("rollback")) {
-        is_trans_ctrl_cmd = true;
-        stmt_type = stmt::T_END_TRANS;
+  if (sql.empty() || sql.length() > MAX_FAST_CTRL_SQL_LEN) {
+    return;
+  }
+  bool matched = false;
+  stmt::StmtType cmd_stmt_type = stmt::T_NONE;
+  FastCtrlSqlScanner scanner(sql.ptr(), sql.length());
+  scanner.skip_blank();
+  if (scanner.match_keyword("begin")) {
+    matched = true;
+    cmd_stmt_type = stmt::T_START_TRANS;
+  } else if (scanner.match_keyword("commit")) {
+    matched = true;
+    cmd_stmt_type = stmt::T_END_TRANS;
+  } else if (scanner.match_keyword("rollback")) {
+    matched = true;
+    cmd_stmt_type = stmt::T_END_TRANS;
+  } else if (scanner.match_keyword("start")) {
+    // Only the single statement forms without hints / access mode / extra
+    // parameters are accepted here:
+    //   START TRANSACTION
+    //   START TRANSACTION WITH CONSISTENT SNAPSHOT
+    // The regular parse path handles everything else.
+    if (scanner.skip_blank_required() && scanner.match_keyword("transaction")) {
+      scanner.skip_blank();
+      if (scanner.at_end()) {
+        matched = true;
+        cmd_stmt_type = stmt::T_START_TRANS;
+      } else if (scanner.match_keyword("with")
+                 && scanner.skip_blank_required()
+                 && scanner.match_keyword("consistent")
+                 && scanner.skip_blank_required()
+                 && scanner.match_keyword("snapshot")) {
+        matched = true;
+        cmd_stmt_type = stmt::T_START_TRANS;
       }
     }
   }
+  if (matched) {
+    // Tolerate trailing blanks, but reject anything else (multiple
+    // statements, comments, "WORK", hints, ...).
+    scanner.skip_blank();
+    if (scanner.at_end()) {
+      is_trans_ctrl_cmd = true;
+      stmt_type = cmd_stmt_type;
+    }
+  }
+}
+
+void ObMPQuery::check_is_set_session_fast_cmd(const ObString &sql,
+                                              SetSessionFastInfo &info) const
+{
+  info.reset();
+  if (sql.empty() || sql.length() > MAX_FAST_CTRL_SQL_LEN) {
+    return;
+  }
+  FastCtrlSqlScanner scanner(sql.ptr(), sql.length());
+  scanner.skip_blank();
+  if (!scanner.match_keyword("set")) {
+    return;
+  }
+  if (!scanner.skip_blank_required() || !scanner.match_keyword("session")) {
+    return;
+  }
+  if (!scanner.skip_blank_required()) {
+    return;
+  }
+  ObString var_name;
+  if (!scanner.read_identifier(var_name)) {
+    return;
+  }
+  if (0 == var_name.case_compare("transaction")) {
+    // SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ
+    if (!scanner.skip_blank_required() || !scanner.match_keyword("isolation")) {
+      return;
+    }
+    if (!scanner.skip_blank_required() || !scanner.match_keyword("level")) {
+      return;
+    }
+    if (!scanner.skip_blank_required() || !scanner.match_keyword("repeatable")) {
+      return;
+    }
+    if (!scanner.skip_blank_required() || !scanner.match_keyword("read")) {
+      return;
+    }
+    scanner.skip_blank();
+    if (!scanner.at_end()) {
+      return;
+    }
+    info.kind_ = SetSessionFastInfo::TX_ISOLATION;
+    // The resolver lower cases system variable names and turns this statement
+    // into a SESSION scope assignment of tx_isolation with the isolation level
+    // name produced by ObTransIsolation::get_name(REPEATABLE_READ), which is
+    // the constant "REPEATABLE-READ" (see ObTransIsolation::LEVEL_NAME in
+    // src/storage/tx/ob_trans_define.cpp). The same validator below rejects the
+    // value if that ever changes, in which case this fast path falls back.
+    info.var_name_ = ObString::make_string("tx_isolation");
+    info.str_val_ = ObString::make_string("REPEATABLE-READ");
+    return;
+  }
+  SetSessionFastInfo::VarKind kind = SetSessionFastInfo::NONE;
+  if (0 == var_name.case_compare("time_zone")) {
+    kind = SetSessionFastInfo::TIME_ZONE;
+  } else if (0 == var_name.case_compare("sql_mode")) {
+    kind = SetSessionFastInfo::SQL_MODE;
+  } else if (0 == var_name.case_compare("ob_query_timeout")) {
+    kind = SetSessionFastInfo::OB_QUERY_TIMEOUT;
+  } else if (0 == var_name.case_compare("ob_trx_timeout")) {
+    kind = SetSessionFastInfo::OB_TRX_TIMEOUT;
+  } else {
+    return;
+  }
+  scanner.skip_blank();
+  if (!scanner.match_char('=')) {
+    return;
+  }
+  scanner.skip_blank();
+  if (SetSessionFastInfo::TIME_ZONE == kind || SetSessionFastInfo::SQL_MODE == kind) {
+    ObString literal;
+    if (!scanner.read_quoted_literal(literal)) {
+      return;
+    }
+    const bool safe = SetSessionFastInfo::TIME_ZONE == kind
+        ? is_safe_time_zone_literal(literal) : is_safe_sql_mode_literal(literal);
+    if (!safe) {
+      return;
+    }
+    info.str_val_ = literal;
+  } else {
+    int64_t int_value = 0;
+    if (!scanner.read_unsigned_integer(int_value)) {
+      return;
+    }
+    info.int_val_ = int_value;
+  }
+  scanner.skip_blank();
+  if (!scanner.at_end()) {
+    return;
+  }
+  info.kind_ = kind;
+  switch (kind) {
+    case SetSessionFastInfo::TIME_ZONE:
+      info.var_name_ = ObString::make_string("time_zone");
+      break;
+    case SetSessionFastInfo::SQL_MODE:
+      info.var_name_ = ObString::make_string("sql_mode");
+      break;
+    case SetSessionFastInfo::OB_QUERY_TIMEOUT:
+      info.var_name_ = ObString::make_string("ob_query_timeout");
+      break;
+    case SetSessionFastInfo::OB_TRX_TIMEOUT:
+      info.var_name_ = ObString::make_string("ob_trx_timeout");
+      break;
+    default:
+      info.reset();
+      break;
+  }
+}
+
+int ObMPQuery::do_process_set_session_fast(ObSQLSessionInfo &session,
+                                           const SetSessionFastInfo &info,
+                                           bool has_more_result,
+                                           bool &need_disconnect,
+                                           bool &handled)
+{
+  int ret = OB_SUCCESS;
+  handled = false;
+  need_disconnect = false;
+  const ObString &sql = ctx_.multi_stmt_item_.get_sql();
+  ObAuditRecordData &audit_record = session.get_raw_audit_record();
+  ObExecutingSqlStatRecord sqlstat_record;
+  const bool enable_sqlstat = session.is_sqlstat_enabled();
+  bool need_response_error = false;
+  ObMySQLProxy *sql_proxy = gctx_.sql_proxy_;
+  ObIAllocator &allocator = CURRENT_CONTEXT->get_arena_allocator();
+  if (OB_ISNULL(sql_proxy) || OB_UNLIKELY(!info.is_valid())) {
+    // Conservative fall back, the regular path reports the final result.
+  } else {
+    SMART_VAR(ObExecContext, exec_ctx, allocator) {
+      ObBasicSysVar *sys_var = NULL;
+      ObObj validated_obj;
+      bool validated = false;
+      ObSetVar set_var(info.var_name_, ObSetVar::SET_SCOPE_SESSION, false,
+                       allocator, *sql_proxy);
+      exec_ctx.set_my_session(&session);
+      exec_ctx.set_sql_ctx(&ctx_);
+      if (OB_FAIL(exec_ctx.create_physical_plan_ctx())) {
+        // Fall back, the regular path can still succeed.
+      } else {
+        exec_ctx.get_physical_plan_ctx()->set_cur_time(ObTimeUtility::current_time());
+        ObObj in_obj;
+        if (SetSessionFastInfo::OB_QUERY_TIMEOUT == info.kind_
+            || SetSessionFastInfo::OB_TRX_TIMEOUT == info.kind_) {
+          in_obj.set_int(info.int_val_);
+        } else {
+          // String literals are bound with the connection collation by the
+          // resolver; the transaction isolation level is the exception, it is
+          // built with the system collation.
+          ObCollationType coll_type = ObCharset::get_system_collation();
+          if (SetSessionFastInfo::TX_ISOLATION != info.kind_) {
+            ObCollationType conn_coll_type = CS_TYPE_INVALID;
+            if (OB_SUCCESS == session.get_collation_connection(conn_coll_type)) {
+              coll_type = conn_coll_type;
+            }
+          }
+          in_obj.set_varchar(info.str_val_);
+          in_obj.set_collation_type(coll_type);
+        }
+        ObObj converted_obj;
+        if (OB_FAIL(session.get_sys_variable_by_name(info.var_name_, sys_var))) {
+          // Unknown variable: let the regular path report the error.
+          sys_var = NULL;
+        } else if (OB_ISNULL(sys_var)) {
+          // Fall back to the regular path.
+        } else if (OB_FAIL(check_and_convert_session_var_fast(
+                       exec_ctx, set_var, *sys_var, in_obj, converted_obj))) {
+          // Invalid value: the regular path must produce the identical error
+          // code and user visible message, so fall back instead of reporting
+          // the error from here.
+        } else {
+          // ObBasicSysVar::check_and_convert() already returns the variable's
+          // declared data type for these standard sys var classes (time_zone /
+          // tx_isolation -> varchar upper cased, sql_mode -> uint64, the two
+          // timeouts -> int64 clamped by ObIntSysVar::do_convert), which is
+          // exactly what ObVariableSetExecutor::cast_value() would produce as
+          // well, so the extra cast is a no-op here.
+          validated_obj = converted_obj;
+          validated = true;
+        }
+      }
+      if (validated && OB_SUCC(ret)) {
+        // Validation passed, from now on all assignments go through the same
+        // sys var update entry points used by ObVariableSetExecutor::execute
+        // for a SESSION scope system variable.
+        handled = true;
+        need_response_error = true;
+        single_process_timestamp_ = ObTimeUtility::current_time();
+        /* !!!
+         * Note that req_timeinfo_guard must be placed before result
+         * !!!
+         */
+        ObReqTimeGuard req_timeinfo_guard;
+        session.reset_plsql_exec_time();
+        // The resolver sets T_VARIABLE_SET for a plain SET statement and leaves
+        // the session statement type untouched for the SET TRANSACTION form.
+        session.set_stmt_type(SetSessionFastInfo::TX_ISOLATION == info.kind_
+                              ? stmt::T_NONE : stmt::T_VARIABLE_SET);
+        audit_record.try_cnt_++;
+        {
+          audit_record.exec_record_.record_start();
+        }
+        if (enable_sqlstat) {
+          sqlstat_record.record_sqlstat_start_value(
+              ::oceanbase::observer::get_observer_sql_engine()->get_query_runtime_environment());
+          sqlstat_record.set_is_in_retry(false);
+          session.sql_sess_record_sql_stat_start_value(sqlstat_record);
+        }
+        if (OB_FAIL(set_session_active(sql, session, single_process_timestamp_))) {
+        } else {
+          // generate sql_id with sql cmd
+          (void)ObSQLUtils::md5(sql, ctx_.sql_id_, (int32_t)sizeof(ctx_.sql_id_));
+          session.set_cur_sql_id(ctx_.sql_id_);
+          // Monitoring item statistics start
+          exec_start_timestamp_ = ObTimeUtility::current_time();
+          need_response_error = false;
+          ctx_.is_show_trace_stmt_ = false;
+          sql::ObTraceSpanGuard exec_span(&session, sql::TRACE_SQL_EXECUTE);
+          if (OB_FAIL(sys_var->session_update(exec_ctx, set_var, validated_obj))) {
+            need_response_error = true;
+            LOG_WARN("failed to update session sys var by fast path", K(ret),
+                     K(info.var_name_), K(validated_obj));
+          } else if (OB_FAIL(sys_var->update(exec_ctx, set_var, validated_obj))) {
+            need_response_error = true;
+            LOG_WARN("failed to update session sys var by fast path", K(ret),
+                     K(info.var_name_), K(validated_obj));
+          }
+          if (OB_SUCC(ret)) {
+            ObOKPParam ok_param;
+            ok_param.affected_rows_ = 0;
+            ok_param.has_more_result_ = has_more_result;
+            if (OB_FAIL(send_ok_packet(session, ok_param))) {
+            }
+          }
+        }
+      }
+    }
+  }
+  if (!handled) {
+    // Any internal fast path failure (allocation, unexpected type, unknown
+    // variable, invalid value ...) is treated as "not applicable" so the
+    // regular path stays authoritative for both validation and errors.
+    ret = OB_SUCCESS;
+  } else {
+    int tmp_ret = OB_SUCCESS;
+    tmp_ret = OB_E(EventTable::EN_PRINT_QUERY_SQL) OB_SUCCESS;
+    if (OB_SUCCESS != tmp_ret) {
+    }
+    // Monitoring item statistics end
+    exec_end_timestamp_ = ObTimeUtility::current_time();
+    // some statistics must be recorded for plan stat, even though sql audit disabled
+    bool first_record = (1 == audit_record.try_cnt_);
+    ObExecStatUtils::record_exec_timestamp(*this, first_record, audit_record.exec_timestamp_);
+    audit_record.exec_timestamp_.update_stage_time();
+
+    // store the warning message from the most recent statement in the current session
+    session.set_show_warnings_buf(ret);
+
+    if (OB_FAIL(ret) && need_response_error && is_conn_valid()
+        && !ctx_.multi_stmt_item_.is_batched_multi_stmt()) {
+      int err = send_error_packet(ret, NULL);
+      if (OB_SUCCESS != err) {
+      }
+    }
+
+    {
+      audit_record.exec_record_.record_end();
+      audit_record.stmt_type_ = stmt::T_VARIABLE_SET;
+      audit_record.update_event_stage_state();
+    }
+    if (enable_sqlstat) {
+      sqlstat_record.record_sqlstat_end_value(
+          ::oceanbase::observer::get_observer_sql_engine()->get_query_runtime_environment());
+      sqlstat_record.set_rows_processed(0);
+      sqlstat_record.set_partition_cnt(0);
+      sqlstat_record.set_is_plan_cache_hit(ctx_.plan_cache_hit_);
+    }
+    audit_record.status_ = (0 == ret || OB_ITER_END == ret) ? 0 : (ret);
+    // reset thread waring buffer in sync mode
+    clear_wb_content(session);
+    need_disconnect = (need_disconnect && !is_query_killed_return(ret));
+  }
+  return ret;
 }
 
 OB_INLINE int ObMPQuery::do_process_trans_ctrl(ObSQLSessionInfo &session,

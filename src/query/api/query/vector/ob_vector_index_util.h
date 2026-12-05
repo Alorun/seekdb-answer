@@ -321,6 +321,35 @@ static const uint64_t MAX_HNSW_BRUTE_FORCE_SIZE = 20000;
 static const uint64_t MAX_HNSW_PRE_ROW_CNT_WITH_ROWKEY = 1000000;
 static const uint64_t MAX_HNSW_PRE_ROW_CNT_WITH_IDX = 300000;
 static constexpr double DEFAULT_IVFPQ_SELECTIVITY_RATE = 0.9;
+// The exhaustive PRE-FILTER path decodes/projects the vector column of every row
+// in the scanned range and computes the exact distance of every qualifying row.
+// Its cost therefore grows with the vector width as well: for 512/1024-dim
+// vectors the same row-count that is cheap for 4-dim vectors degenerates into a
+// multi-megabyte projection plus an O(output_rows * dim) brute force.  Budget the
+// exhaustive distance work by a float count so wide-vector tables fall back to
+// the graph-search (iterative) path instead of being brute forced row by row.
+static const uint64_t MAX_HNSW_BRUTE_FORCE_FLOAT_BUDGET = 2ULL * 1024 * 1024; // 8 MiB of float vectors
+// Never let the width scaling make the exhaustive path useless for small tables.
+static const uint64_t MIN_HNSW_PRE_FILTER_ROW_CNT = 512;
+// Row-count budget of the exhaustive HNSW PRE-FILTER path for a given vector
+// dimension.  It is exactly MAX_HNSW_BRUTE_FORCE_SIZE for narrow vectors (e.g.
+// the 4-dim local fixture) and shrinks only for wide vectors, so it cannot change
+// existing narrow-vector plans.
+static uint64_t get_hnsw_pre_filter_row_limit(const int64_t dim)
+{
+  uint64_t limit = MAX_HNSW_BRUTE_FORCE_SIZE;
+  if (dim > 0) {
+    const uint64_t dim_limit = MAX_HNSW_BRUTE_FORCE_FLOAT_BUDGET / static_cast<uint64_t>(dim);
+    if (dim_limit < limit) {
+      limit = dim_limit;
+    }
+  }
+  return limit < MIN_HNSW_PRE_FILTER_ROW_CNT ? MIN_HNSW_PRE_FILTER_ROW_CNT : limit;
+}
+inline uint64_t get_hnsw_pre_filter_row_limit() const
+{
+  return get_hnsw_pre_filter_row_limit(vector_index_param_.dim_);
+}
   ObVecIdxExtraInfo()
     : vec_idx_type_(ObVecIndexType::VEC_INDEX_INVALID),
       adaptive_try_path_(ObVecIdxAdaTryPath::VEC_PATH_UNCHOSEN),
