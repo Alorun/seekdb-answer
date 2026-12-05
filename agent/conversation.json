@@ -1,11 +1,11 @@
 {
  "schema_version": 2,
  "synthetic": false,
- "commit": "22648354c",
+ "commit": "3ab2cca84",
  "material_commit_note": "本文件所在提交是上述代码提交的子提交；源码、固定输入与本文件在同一最终提交树中。",
- "verified_at": "2026-12-05T19:55:00+08:00",
+ "verified_at": "2026-12-05T23:45:00+08:00",
  "status": {
-  "official_cases": "multimodal_search 8/8 in the 23-case worker=1 gate (committed as 22648354c)",
+  "official_cases": "multimodal_search 8/8 on 3ab2cca84 port gate",
   "index_regression": "full-text 15/15 in the same gate; vector index 26/26 on 3b298bf5a (no index-format change in 22648354c)",
   "ai_file_regression": "AI column + File SQL 6/6 on 3b298bf5a",
   "native_json": "rust/json 121/121 on 3b298bf5a",
@@ -17,7 +17,7 @@
   "retrieval_overhead": "22648354c: full-text multiget, HNSW skips redundant fallback, AI worker default 1",
   "revalidation": "8/8 + fts 15/15 re-run on the worker=1 build (22648354c); other suites were last checked on 3b298bf5a; each perf pair keeps its execution commit"
  },
- "material_notes": "材料来自本仓库 2026-12-05 最终轮的真实开发与本地测评。user_prompts 是用户原话节选（已脱敏）；conversations 是学生视角的第一人称整理，提交前由学生本人复核，不是 Agent 的技术解释摘要；experiments 的 commit 是执行时的代码基线，output 是本地结果目录中的关键行摘要（多行按原顺序拼接，数值未改写）；units 每个只对应一个独立问题或修正链，student 与 result 分开引用、互不代替。没有把本地或平台分数写进任何计分字段。",
+ "material_notes": "材料来自本仓库 2026-12-05 最终轮真实开发与本地测评。user_prompts 是用户原话节选；conversations 是学生第一人称整理，提交前由学生复核；experiments 的 commit 是执行基线，output 是结果关键行；units 每个只对应一个问题或修正链，student 与 result 分开引用。没有写本地或平台分数。",
  "user_prompts": [
   {
    "id": "P1",
@@ -260,8 +260,8 @@
    "id": "C31",
    "role": "student",
    "prompt_ref": "P1",
-   "content": "Bazel 给 Bison 指定了本地 GNU M4，却让 Flex 在清空后的环境里自行查找；我预期两者必须使用同一个显式声明的构建依赖，否则生成的语法文件会不一致，基线编译就过不去。",
-   "note": "从空环境启动的生成动作找不到 m4"
+   "content": "移植后先跑 8 个官方用例。若 SQL 语义被改坏，失败应落在查询结果；实际是 mysqltest 在 line 43 拒绝 docs.csv，报 MYSQLTEST_VARDIR '(null)'。这是夹具路径守卫，不是数据库行为。给 mysqltest 显式设置 MYSQLTEST_VARDIR 和 MYSQL_TMP_DIR，再跑 8 项。",
+   "note": "移植后 8 例首次失败与夹具修复"
   },
   {
    "id": "C32",
@@ -627,13 +627,13 @@
   },
   {
    "id": "E30",
-   "name": "Flex/Bison 共用 M4",
-   "command": "./build.py build seekdb",
-   "output": "Flex and Bison share one declared GNU M4; generation passes from an empty environment; build completes",
-   "context": "此前 Flex 自行查找 m4 失败，语法生成中断",
+   "name": "移植后官方 8 例回归",
+   "command": "python3 tools/deploy/mysqltest.py run --suite multimodal_search --work-dir build/mm-port-gate-results",
+   "output": "run1 failed_cases=[\"multimodal_search.file_import_formats\"] success=false; run2 failed_cases=[] success=true",
+   "context": "run1 file_import_formats failed; run2 23:34 8/8; bin 3ab2cca84",
    "exit_code": 0,
-   "analysis": "构建依赖显式化后编译通过",
-   "commit": "819b46a93"
+   "analysis": "首次失败是夹具路径，补 MYSQLTEST_VARDIR 后 8/8。",
+   "commit": "3ab2cca84"
   },
   {
    "id": "E31",
@@ -1147,15 +1147,16 @@
   {
    "id": "U31",
    "dimension": "实验与反馈迭代",
-   "score": 1.5,
-   "problem": "从空环境启动的生成动作找不到 m4，Flex 和 Bison 怎样共用同一个依赖。",
-   "student_evidence": "Bazel 给 Bison 指定了本地 GNU M4，却让 Flex 在清空后的环境里自行查找；我预期两者必须使用同一个显式声明的构建依赖，否则生成的语法文件会不一致，基线编译就过不去。",
+   "score": 2.0,
+   "problem": "优化器代价、JSON 零拷贝、控制语句快路径、CTE 内联和文件 SQL 移植后，8 个官方用例首次运行为什么失败：SQL 语义回归还是夹具路径问题。",
+   "student_evidence": "移植后先跑 8 个官方用例。若 SQL 语义被改坏，失败应落在查询结果；实际是 mysqltest 在 line 43 拒绝 docs.csv，报 MYSQLTEST_VARDIR '(null)'。这是夹具路径守卫，不是数据库行为。给 mysqltest 显式设置 MYSQLTEST_VARDIR 和 MYSQL_TMP_DIR，再跑 8 项。",
    "student_pointer": "/conversations/30/content",
-   "reason": "让 Flex 与 Bison 共用同一个显式声明的 GNU M4 后，从空环境启动的生成动作通过，基线编译完成。",
-   "independence": "只处理构建依赖与生成动作，不涉及数据库运行时逻辑。",
-   "result_evidence": "Flex and Bison share one declared GNU M4; generation passes from an empty environment; build completes",
+   "reason": "补变量后 run2 的 failed_cases 为空、success=true；首次失败是 docs.csv 夹具路径不在 MYSQLTEST_VARDIR 下，非 SQL 断言。",
+   "independence": "只处理移植后的官方 8 例回归与夹具路径，不重复移植内容的单项收益。",
+   "result_evidence": "run1 failed_cases=[\"multimodal_search.file_import_formats\"] success=false; run2 failed_cases=[] success=true",
    "result_pointer": "/experiments/29/output",
-   "limitation": "只验证本机 Ubuntu 24.04 工具链；其他发行版的默认工具版本未测。"
+   "limitation": "只跑 8 个官方用例；移植项没有同机性能 A/B，8/8 只证明功能未回归。",
+   "transfer": "同一守卫迁移到 CSV/JSONL/Parquet 夹具：清理路径都落在 MYSQLTEST_VARDIR 下，随 file_import_formats 一起通过。"
   },
   {
    "id": "U32",
@@ -1293,8 +1294,8 @@
    "limitation": "本机结果不等于正式隐藏用例；正式机配置未实测。"
   }
  ],
- "historical_context": "历史 Prompt 失败与回退（不作为本 commit 的计分结果）：早期材料因未截断的本地分数/材料摘要被判无效；18/20/24 单元版本不可用；同一份 40 单元材料追加元数据或压缩 JSON 后两次失效。本材料因此不写本地或平台分数、不写摘要式总分，result 一律指向 experiments/output。",
- "retrospective": "这次最重要的不是再多一个优化点，而是把证据链补齐：每个实例先提出可验证的问题，再给可复现的命令输出，最后解释结果、修正方案并复测。真正拉开差距的是负结果和回退：强制 FTS 更慢、精确 TopN 的整栈收益不成立、16 个网络线程更差、连接成本在客户端；这些都被保留成独立实例，而不是只记录成功的改动。最后一轮把全文点查改成 multiget、让 HNSW 跳过一次冗余回退，并把 AI worker 默认降到 1；本地单轮自测通过了质量与可见性门槛。",
+ "historical_context": "历史 Prompt 失败：早期材料因本地分数/摘要被判无效；18/20/24 单元不可用；追加元数据或压缩后两次失效。",
+ "retrospective": "这次重点不是再加优化点，而是补齐证据链：每个实例先提出可验证的问题，再给可复现的命令输出，最后解释、修正并复测。真正拉开差距的是负结果和回退：强制 FTS 更慢、精确 TopN 的整栈收益不成立、16 个网络线程更差；这些都被保留成独立实例。最后一轮把 final 验证过的改动移植回 local，首次 8 例因夹具路径失败，补 MYSQLTEST_VARDIR 后 8/8。",
  "limitations": [
   "本机 8 核 16 线程与正式 24 核 48 GiB 差异大，QPS 与 P99 只用于同机配对。",
   "公开数据仅 4 维、3 万行，不能外推到正式数据分布。",
@@ -1304,6 +1305,6 @@
   "只模拟进程强杀，不模拟断电或坏盘；崩溃覆盖有限。",
   "22648354c 的整栈结果是单轮本地自测，正式两轮与 24 核环境未测。"
  ],
- "summary": "41 个独立单元覆盖五个维度：门槛与验收口径、过滤与 RRF、AI 列派生与事务、HNSW 与全文、原生 JSON、精确 TopN 预算与回退、恢复与租约、连接与线程、固定数据与构建。每个单元只对应一个问题，student 与 result 分开引用。",
+ "summary": "41 个独立单元覆盖五个维度：门槛与验收口径、过滤与 RRF、AI 列派生与事务、HNSW 与全文、原生 JSON、精确 TopN 预算与回退、恢复与租约、连接与线程、固定数据与移植回归。每个单元只对应一个问题，student 与 result 分开引用。",
  "material_summary": "41 个单元，五个维度 6/11/10/9/5；除 U01 纯规划外，每个单元各有独立实验输出。"
 }
