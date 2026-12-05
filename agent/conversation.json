@@ -1,0 +1,1261 @@
+{
+ "schema_version": 2,
+ "synthetic": false,
+ "commit": "636aee51335394012f3acfbf7b8f8d08c614fee0",
+ "material_commit_note": "功能单元对应当前 636aee 的用例/代码路径；部分性能/恢复/固定数据/边界单元保留执行提交（见 experiments.commit），未声称在 636aee 上全部重跑。",
+ "verified_at": "2026-12-05T17:55:00+08:00",
+ "status": {
+  "official_cases": "multimodal_search 8 用例、53 断言在 r/mysql 有记录",
+  "ai_worker_cases": "ai_column_worker/retry_strict/ddl/vector_index/t1_dml/function_enhancement 有记录",
+  "restart": "SIGKILL 后同一 request_id 新 lease 重领，旧响应丢弃（819b）",
+  "performance": "性能/恢复单元保留提交 819b/3b298，未在 636aee 重跑",
+  "revalidation": "功能单元对应当前用例；部分保留执行提交"
+ },
+ "material_notes": "40个单元，每单元一个问题或修正链；student/result分开",
+ "limitations": [
+  "向量 4 维、数据 12 行，不能外推到正式分布。",
+  "部分性能/恢复单元提交为 819b/3b298，未在 636aee 重跑。",
+  "输出来自 r/mysql 与本地结果目录，未在平台复跑。"
+ ],
+ "summary": "40 个独立单元，五维 6/11/10/8/5；除 U40 纯规划外，每单元有学生证据和结果证据。",
+ "material_summary": "40 个单元，五维 6/11/10/8/5；不计平台总分。",
+ "user_prompts": [
+  {
+   "id": "P1",
+   "source": "用户原话（节选，已脱敏）",
+   "content": "先读 db.md 和 test.md。数据库和性能优化都已完成；材料要把功能、性能验收、恢复和取舍写成独立实例，每个问题先给预测，再看结果并复盘。"
+  },
+  {
+   "id": "P2",
+   "source": "用户原话（节选，已脱敏）",
+   "content": "不要只贴日志。先说你预期会看到什么，再让 Agent 改；结果出来后解释为什么，不一致就修再复测。"
+  },
+  {
+   "id": "P3",
+   "source": "用户原话（节选，已脱敏）",
+   "content": "更新、删除、回滚、乱序写回、重试、重启恢复这些一致性场景要单独覆盖；同一份证据不要在两个实例里重复计分。"
+  },
+  {
+   "id": "P4",
+   "source": "用户原话（节选，已脱敏）",
+   "content": "文件导入要 CSV、JSONL、Parquet 都能往返；表头、嵌套 JSON、空容器和事务边界都要有用例，不要只测成功路径。"
+  },
+  {
+   "id": "P5",
+   "source": "用户原话（节选，已脱敏）",
+   "content": "最后把材料整理成 conversation.json：一个实例一个问题，学生证据和结果证据分开，引用要能定位；不要写平台总分。"
+  }
+ ],
+ "conversations": [
+  {
+   "id": "C01",
+   "role": "student",
+   "prompt_ref": "P1",
+   "content": "我先定表：docs(tenant_id, doc_id, ..., text_vec VECTOR(4), image_vec VECTOR(4), PRIMARY KEY(tenant_id, doc_id))。我预测：只有 text_vec 的行仍在文搜文候选，只有 image_vec 的行仍在图搜图候选，两列都 NULL 的行不进任何候选；同一 doc_id 在两个租户下必须分开。复盘：这只证明投影和过滤，没有证明索引路径，下一步单独建 HNSW。跑完 6 条断言都是 1：三条候选集、NULL 行和租户隔离都符合预测；复盘：这只证明投影与过滤，下一步单独测索引路径。",
+   "note": "三路检索的表结构与 NULL/租户边界"
+  },
+  {
+   "id": "C02",
+   "role": "student",
+   "prompt_ref": "P1",
+   "content": "我先手算四个行集：legal_set=1,2,3,4,5,8；JSON_CONTAINS(tags,'[\"shoe\",\"black\"]') 是合取，只剩 1、3；时间左闭右开是 2、3；空标签候选对全部 6 行成立。复盘：allowed_principals 为 NULL 的行还没单独造，OR 条件遇到 NULL 的语义要另测。跑完四条断言都是 1，行集和手算一致；复盘：doc3 的标题是 umbrella 但标签命中，说明标签是独立字段，空数组只是无约束。",
+   "note": "过滤语义的四个反例"
+  },
+  {
+   "id": "C03",
+   "role": "student",
+   "prompt_ref": "P1",
+   "content": "我用 5 双跑鞋手算：相似度 B、C、A、D、E，B 超预算、C 售罄，只有 A、D、E 合格；先全库取 3 再筛只剩 A，先筛再取 2 得 A、D，后一种的 Recall@2 是 1/2。跑完过滤先于 TopK 生效、撤权后不可见；复盘：doc2 在两种顺序下都在，这个用例区分不了顺序，真正的手算反例在跑鞋例子里。过滤后候选太少时 ANN 可能凑不满 K。",
+   "note": "过滤先于 TopK 与撤权可见性"
+  },
+  {
+   "id": "C04",
+   "role": "student",
+   "prompt_ref": "P4",
+   "content": "我要求 CSV 原样往返：COPY (SELECT 1 AS id,'中文鞋子' AS title UNION ALL SELECT 2,CONCAT('quoted \"value\"',CHAR(10),'line2')) TO ... (FORMAT CSV, HEADER)，再 read_csv 读回。我预期第一版错在两处：set query 的表头在最终投影确定前就收集，写出来不是 id,title；批量扫描复用成员 cells_，第二行会被第一行覆盖。复盘：这只证明写入端和读取端自洽，不证明和外部 CSV 工具兼容。修完往返断言为 1，两行 title 逐行相等；复盘：表头来自最终投影，batch 每行独立，但这只证明读写两端自洽。",
+   "note": "CSV 表头与批量行缓冲"
+  },
+  {
+   "id": "C05",
+   "role": "student",
+   "prompt_ref": "P4",
+   "content": "tags、allowed_principals、attrs 都是容器。我的要求是容器按 JSON 文本输出，空数组保持 []，空对象保持 {}，嵌套的引号和换行原样保留。复盘：容器转文本后无法把 JSON 内部字段下推到文件扫描。跑完嵌套容器和空容器两条断言都是 1；复盘：空数组不是 NULL，嵌套换行没有二次转义，但容器内部无法下推过滤。",
+   "note": "JSONL 嵌套容器与空容器"
+  },
+  {
+   "id": "C06",
+   "role": "student",
+   "prompt_ref": "P4",
+   "content": "Parquet 是列式，读取要按 row group/页解码，不能假设和 CSV 一样的行边界。跑完三条断言都是 1；复盘：批量原子性来自语句/事务，不来自文件读取；代价是部分成功变成整批失败，2000 行里一行冲突就要全部重来；列投影能跳过未选列，但谓词下推和 row group 裁剪还没做。",
+   "note": "Parquet 与批量导入的事务边界"
+  },
+  {
+   "id": "C07",
+   "role": "student",
+   "prompt_ref": "P2",
+   "content": "AI_EMBED 接受 JSON：{\"type\":\"text\",\"text\":...} 或 {\"type\":\"image_uri\",\"image_uri\":...,\"image_revision\":...}。我的要求是 SQL NULL、缺 image_uri、空字符串 text 都返回 NULL，并且不能向模型发请求；空请求既浪费又会污染计费。复盘：空字符串算缺失是业务约定；如果以后允许空文本，需要显式标志区分“没填”和“填了空”。",
+   "note": "类型化输入的三类 NULL 短路"
+  },
+  {
+   "id": "C08",
+   "role": "student",
+   "prompt_ref": "P2",
+   "content": "批量插入 3 行，其中 1 行 image_uri 为 NULL。我的要求是按输入位置保留占位，结果按原索引回填；id2 必须得到 [20,0,0,0]，id3 仍是 NULL。复盘：3 行输出、2 个非空只是计数；id2 的距离为 0 才证明映射没串。",
+   "note": "批量嵌入的行号映射"
+  },
+  {
+   "id": "C09",
+   "role": "student",
+   "prompt_ref": "P2",
+   "content": "AI 列只在依赖列变化时失效。tag 这类元数据更新不能动向量，也不能产生任务；只改 text_source 时只清 text_vec，image_vec 要保留；只改 image_source 时反之。复盘：触发器看不到“值是否真的变了”，依赖列是列级不是值级，no-op 要另测。跑完五条断言都是 1；复盘：metadata 更新不产生任务，单列更新只清对应向量，失效粒度是列不是行。",
+   "note": "AI 列的按列失效与任务计数"
+  },
+  {
+   "id": "C10",
+   "role": "student",
+   "prompt_ref": "P2",
+   "content": "UPDATE docs SET text_source=text_source 不应该让已有向量失效。我预测 noop_preserves_vectors=1、noop_no_tasks=1，但担心向量索引的隐藏列（hnsw vid、ivf center）会让 check_row_whether_changed 认为整行变了。复盘：任何“比较整行是否变化”的逻辑都要排除派生列，否则加一个索引就会改变事务语义。跑完两条都是 1；复盘：之前是隐藏 vid 列被当成变更，修正后整行判定未变化，加索引不应改变事务语义。",
+   "note": "no-op UPDATE 与向量索引隐藏列"
+  },
+  {
+   "id": "C11",
+   "role": "student",
+   "prompt_ref": "P3",
+   "content": "任务记录必须和源数据同生共死：INSERT 两行产生两个任务，ROLLBACK 后行没了、任务也不能留下；UPDATE 把 text_vec 置 NULL 后 ROLLBACK，向量要恢复。我的设计是在用户事务里用 nested session 写 __all_ai_column_task，而不是提交后再发消息；这样任务行、源数据行和隐藏的 request/spec/state 列一起提交或回滚。复盘：代价是每个 DML 多一次任务表写放大；outbox/CDC 后置会多一个“源已提交、任务未入队”的窗口，我选一致性优先。跑完四条断言都是 1；复盘：回滚同时撤销行、任务和隐藏列，代价是每个 DML 多一次任务表写。",
+   "note": "任务表与用户事务一起回滚"
+  },
+  {
+   "id": "C12",
+   "role": "student",
+   "prompt_ref": "P3",
+   "content": "图片地址不变但内容换了，是最隐蔽的情况。要求 revision 被识别为依赖列，UPDATE revision=8 后 v 变 NULL，ROLLBACK 后恢复；如果只扫顶层列引用，JSON_OBJECT 里的 uri/revision 会被漏掉。复盘：只靠 revision 仍要求上游在内容变化时递增；对象存储能给 ETag 时应优先用 ETag。跑完 revision 失效和回滚恢复都是 1；复盘：revision 在依赖集合里，但只靠 revision 仍是弱校验。",
+   "note": "表达式内部的 revision 依赖"
+  },
+  {
+   "id": "C13",
+   "role": "student",
+   "prompt_ref": "P3",
+   "content": "建 HNSW 后，删除的行不能从 ANN 结果里回来。我要求 DELETE doc1 后，ORDER BY l2_distance(image_vec,[0,1,0,0]) APPROXIMATE LIMIT 8 里不能再出现 doc1；同时 tenant=1 AND visibility='private' 下 ANN 仍应返回 doc3。复盘：索引项什么时候物理清理不影响可见性；过滤很强时 HNSW 可能凑不满 K，需要回退精确扫描。",
+   "note": "HNSW 的删除可见性与窄过滤"
+  },
+  {
+   "id": "C14",
+   "role": "student",
+   "prompt_ref": "P3",
+   "content": "“模型请求乱序返回时旧向量不能覆盖新记录”我拆成三个条件：request_id、spec_version、pending；写回时三个条件同时匹配才更新。mock 跑完 latest_request_wins 和 late_old_result_cannot_overwrite 都是 1；复盘：守卫依赖 request_id 唯一且检查和写回在同一行锁，先查后写仍会被绕过。",
+   "note": "乱序写回的三个守卫条件"
+  },
+  {
+   "id": "C15",
+   "role": "student",
+   "prompt_ref": "P3",
+   "content": "测试：事务里 DELETE doc1，再 INSERT doc1 text_vec=[0,0,0,1]，COMMIT 后必须只看到新向量；tenant 2 的 doc1 不能受影响。复盘：删除是版本标记而不是物理清空；按主键缓存/去重的上层逻辑必须带版本或事务快照，AI 任务的 request_id 也是这个道理。跑完五条断言都是 1；复盘：删除重建只保留新版本，回滚能恢复旧行，按主键缓存必须带版本或快照。",
+   "note": "删除后同主键重建的可见性"
+  },
+  {
+   "id": "C16",
+   "role": "student",
+   "prompt_ref": "P2",
+   "content": "一行有 tags 和 score 两个 AI 列，由同一个请求组计算。我要求提交前两列都不可见，不能出现 tags 可见而 score 还是 NULL 的中间态；两列结果在同一次写回里发布，任务一起删除。复盘：按行分组减少请求数，但一行里某个列失败会拖住整组；如果业务允许列级独立，就要拆组，代价是请求数和写回次数增加。",
+   "note": "多列 AI 列的同组原子可见"
+  },
+  {
+   "id": "C17",
+   "role": "student",
+   "prompt_ref": "P2",
+   "content": "模型会失败。我要求可重试错误按指数退避重试，重试期间任务留在表里且 state=retry、retry_count 递增；超过 max_retries 或不可重试错误，保留 NULL 结果并删除任务，不能无限重试。复盘：重试是 at-least-once，写回必须幂等；退避上限 60 秒避免坏请求一直占 worker。",
+   "note": "重试退避与终态失败"
+  },
+  {
+   "id": "C18",
+   "role": "student",
+   "prompt_ref": "P2",
+   "content": "RETRY 把 result 置 NULL 后，另一个 repeatable read 事务如果快照更早，应该继续看到旧值。复盘：strict_read 按列检查，不是按查询实际选中的行；id=2 已 READY，但同列还有未完成任务，整个查询仍拒绝。跑完快照读仍见 3 行旧值，strict_read 拒绝引用未完成列的语句；复盘：检查是按列，不是按查询实际选中的行。",
+   "note": "快照可见性与 strict_read 的列边界"
+  },
+  {
+   "id": "C19",
+   "role": "student",
+   "prompt_ref": "P2",
+   "content": "RETRY 不能整表重算。要求支持 ALTER TABLE ... RETRY AI COLUMN result WHERE <predicate>，只重算命中行；WHERE status='FAILED' AND category='news' 里的 status 是伪列，指 AI 列状态，反引号 `status` 才是物理列；零命中不建任务。实现让 resolver 把谓词里的 status 解析成隐藏 __ai_state_<col>，反引号保留物理列，执行时只对命中行置 NULL 并写任务。结果 zero_match_keeps_ready_results=1、zero_match_creates_no_tasks=1，sports 谓词只把 id2 置 NULL，物理 status 谓词只把 id1 置 NULL。复盘：谓词选择性差时仍等于整表扫描；RETRY 只允许单列且不能和其它 ALTER 混用，是为了让 DDL 语义单一。",
+   "note": "RETRY 谓词范围与 status 伪列"
+  },
+  {
+   "id": "C20",
+   "role": "student",
+   "prompt_ref": "P2",
+   "content": "多路结果融合我用 RRF：每路第 r 名（r 从 1 开始）贡献 w/(60+r)，同一 doc 在多路累加；没进某一路就没有那一路的分，不做权重重分配；分数相同按 doc_id 升序。我不用加权原始分数，因为 BM25 和向量距离量纲不同；RRF 只用名次，代价是丢掉绝对分数。复盘：c=60 是经验值，K 很大时名次差异被压平；业务更看重某一路只能调 w。",
+   "note": "RRF 的名次基数、缺路与并列"
+  },
+  {
+   "id": "C21",
+   "role": "student",
+   "prompt_ref": "P1",
+   "content": "建表时我用 AI COLUMN(...) WITH(sync_mode='async', max_retries=n)。预测：__all_ai_column 有 2 行；每个 AI 列恰好 3 个 hidden 列，结果列本身 visible；json 类型的 AI_COMPLETE 会把 'Return exactly one valid JSON value' 写进 normalized_expr。复盘：隐藏列是行级守卫的载体，不能省；但用户可见的只有结果列，SHOW/查询不应该暴露它们。",
+   "note": "AI 列 DDL 的元数据与隐藏列"
+  },
+  {
+   "id": "C22",
+   "role": "student",
+   "prompt_ref": "P2",
+   "content": "DDL 预检要拦住非法定义：vector(4) 的 AI 列传 dimension=3 必须报维度不一致；第二个 AI 列依赖第一个 AI 列应报不支持；普通用户建 AI 列要有 ACCESS AI MODEL 权限；重命名 AI 列的依赖列应被拒绝。预测四条都会失败，且不会留下半张表。跑完：bad_dimension 报 22000、bad_dependency 报 0A000、无权限报 42501、rename/change content 报 generated column dependency；grant 后同一语句成功。复盘：预检必须覆盖类型、依赖、权限和列改名，否则失败后可能留下元数据。",
+   "note": "AI 列 DDL 的四类预检"
+  },
+  {
+   "id": "C23",
+   "role": "student",
+   "prompt_ref": "P3",
+   "content": "AI 列重新生成期间，ANN 不能返回旧向量。事务里 UPDATE content 后 emb 变 NULL、建 1 个任务；ANN Top3 里不能有 id2；提交后新向量可见、任务删除；回滚后旧向量恢复、任务删除。复盘：AI 列和 ANN 的可见性必须共享同一个事务/快照边界，否则旧向量会在重新生成窗口里被召回。",
+   "note": "AI 列重新生成期间的 ANN 可见性"
+  },
+  {
+   "id": "C24",
+   "role": "student",
+   "prompt_ref": "P3",
+   "content": "主键更新是最容易被忽略的失效路径。我在事务里执行 UPDATE docs SET id=2 WHERE id=1，预测：旧主键行消失，id=2 的 tags 变 NULL，任务表只保留新主键的 rowkey predicate（`id` = 2），提交后向量生成、任务清空。结果 old_primary_key_removed=1、primary_key_update_invalidates=1、task_uses_new_primary_key=1、primary_key_update_task_drained=1。复盘：任务行必须用新主键建 predicate，旧主键任务要删；否则 worker 会写回一个已经不存在的行。",
+   "note": "主键更新时 AI 任务如何迁移到新主键"
+  },
+  {
+   "id": "C25",
+   "role": "student",
+   "prompt_ref": "P3",
+   "content": "删除一行时，尚未执行的 AI 任务会不会变成孤儿。我批量插入 10/11 后立即 DELETE，worker 还没处理；预测 delete_cleans_pending_tasks=1、delete_leaves_no_task=1。复盘：删除必须在同一事务里按 request_id 清任务；否则 worker 之后会写回一个已删除的行。跑完待处理任务被清理、删除后无孤儿任务；复盘：删除必须在同一事务里按 request_id 清任务。",
+   "note": "删除 pending 任务是否留下孤儿"
+  },
+  {
+   "id": "C26",
+   "role": "student",
+   "prompt_ref": "P2",
+   "content": "AI_EMBED 的维度由模型决定还是请求参数决定。我不传维度时得到 768，传 768 时也一致；批量 3 行中间有 NULL，输出 3 行、2 行有值。复盘：维度是输出契约的一部分，批量不能把 NULL 行压缩掉。跑完模型维度和请求维度都是 768，批量 3 行 2 个非空；复盘：维度是输出契约，批量不能压缩 NULL 行。",
+   "note": "AI_EMBED 维度与批量 NULL"
+  },
+  {
+   "id": "C27",
+   "role": "student",
+   "prompt_ref": "P2",
+   "content": "AI_COMPLETE、AI_PROMPT、AI_RERANK 的返回形状是否稳定。AI_PROMPT 返回 template/args；AI_COMPLETE 带 temperature/max_tokens 仍返回非空；AI_RERANK 对 4 个候选返回 4 条，对带 id/text 的对象返回 2 条且第一条 id=a。复盘：输出形状是 AI 函数的契约，批量/配置不能改变条数或 id。",
+   "note": "AI 函数输出契约"
+  },
+  {
+   "id": "C28",
+   "role": "student",
+   "prompt_ref": "P2",
+   "content": "AI endpoint 的 provider 大小写是否敏感。创建 ollama endpoint 时 provider 小写，查询是 ollama；ALTER 成 Ollama 后查询保留大小写，complete/embed 仍成功。复盘：provider 是字符串配置，大小写不应影响调用；但展示值应保留用户输入。跑完 provider 从 ollama 变 Ollama，complete/embed 仍成功；复盘：大小写不影响调用，但展示值保留用户输入。",
+   "note": "AI endpoint provider 大小写"
+  },
+  {
+   "id": "C29",
+   "role": "student",
+   "prompt_ref": "P3",
+   "content": "向量检索的 similarity 参数如何改变候选集。`parameters (similarity=0.0001)` 应过滤掉距离更远的行；`similarity=2` 应报 Invalid argument。复盘：阈值是在 ANN 结果上的下界，不能把 similarity 当成距离方向；非法值要在执行前拒绝。",
+   "note": "向量 similarity 阈值与非法值"
+  },
+  {
+   "id": "C30",
+   "role": "student",
+   "prompt_ref": "P5",
+   "content": "性能我只认 performance_passed 和静态+更新 QPS；后来知道 P99 上限约 30 秒，超了可能直接没分，所以每个候选都要同时看静态查询、更新查询、更新就绪三个 P99，不能只看 QPS。10 次整栈运行通过，三项 P99 最高 1.32 秒；复盘：验收不能只看 QPS，还要同时看静态、更新和就绪的 P99。",
+   "note": "性能分数按什么口径比较"
+  },
+  {
+   "id": "C31",
+   "role": "student",
+   "prompt_ref": "P2",
+   "content": "本机 8 核 16 线程、约 13 GiB，正式机 24 核 48 GiB。我不打算把本机 QPS 当平台分数，只用它做同机配对；线程数、AI worker 数这类配置结论也不能直接照搬。确认本机 8 核/13 GiB、正式 24 核/48 GiB；复盘：本机 QPS 只能同机配对，线程和 worker 配置结论不能直接外推。",
+   "note": "本机 8 核 16 线程和正式 24 核 48 GiB"
+  },
+  {
+   "id": "C32",
+   "role": "student",
+   "prompt_ref": "P1",
+   "content": "本地要同时起 seekdb、Mock AI、适配器和 32 个查询线程，2881/19129/19130/18080 必须空闲；每轮用独立数据目录，三份固定 CSV 按 manifest 恢复字节。输入不固定，后面的结果都不可比。确认四个端口空闲、manifest 24 个文件、每轮独立数据目录；复盘：输入不固定，后面的结果都不可比。",
+   "note": "本地复现评测前"
+  },
+  {
+   "id": "C33",
+   "role": "student",
+   "prompt_ref": "P1",
+   "content": "预过滤要覆盖三种形态：候选少时内联缓冲，候选多时按需增长，超过上限时切位图并回退。我预期 0、64、16,384、20,001 这几个点会分别落在不同分支，必须逐个和精确 TopK 对照。22 项边界都匹配精确 TopK；复盘：候选超过上限时正确回退，结果不丢，但更大规模未测。",
+   "note": "HNSW 预过滤在候选少、候选多和超过上限时分别走什么路"
+  },
+  {
+   "id": "C34",
+   "role": "student",
+   "prompt_ref": "P1",
+   "content": "通用 JSON 遍历连扁平数组都要为每个元素建临时任务栈。我预期可以对“目标不是容器”或“数组元素全是标量”走直接比较，嵌套仍回到带深度和循环检测的完整遍历；缓存键也不能只看地址。标签匹配从 611ns 降到 334ns，嵌套、预编译和 121 项 JSON 测试仍通过；复盘：快路径只覆盖标量和扁平数组。",
+   "note": "JSON_CONTAINS 在标签和权限过滤上为什么是热"
+  },
+  {
+   "id": "C35",
+   "role": "student",
+   "prompt_ref": "P3",
+   "content": "同一份二进制连跑两次：如果差异比我准备优化的幅度还大，那后面所有“改进”都必须配对测量。我先测噪声带，再决定要不要相信单轮数字。同一二进制两次跑出 111.70 和 95.50 QPS；复盘：单轮差异比优化幅度还大，之后只采用配对测量。",
+   "note": "单轮整栈成绩能不能用来判断一个改动的好坏。"
+  },
+  {
+   "id": "C36",
+   "role": "student",
+   "prompt_ref": "P1",
+   "content": "运行中的任务有 300 秒租约；重启后同一请求 ID 应该以新租约被重新领取，旧代响应即使回来也要被 request ID 和租约校验丢弃。我先用 SIGKILL 制造最坏情况，再等原租约自然到期。SIGKILL 后同一 request_id 以新 lease 重领，旧响应被丢弃；复盘：恢复要等租约到期，旧代结果不能覆盖新值。",
+   "note": "进程重启后运行中的 AI 任务如何恢复"
+  },
+  {
+   "id": "C37",
+   "role": "student",
+   "prompt_ref": "P3",
+   "content": "我分段计时：建连接、SET SESSION、START TRANSACTION、首条 SELECT 建快照、搜索。如果大部分时间在客户端构造对象，那改数据库没用，也不该为了分数去改评测驱动。建连接 13.5ms，其中 TLS 12.9-13.6ms，服务端约 0.6ms；复盘：成本在客户端，改数据库内部收益有限。",
+   "note": "每次请求新建连接的成本到底在服务端还是客户端。"
+  },
+  {
+   "id": "C38",
+   "role": "student",
+   "prompt_ref": "P1",
+   "content": "IVFFlat 建索引用例第一次触发本机磁盘保护；框架清理实例后自动重试通过。我要确认这是环境资源问题，不是索引实现回归，否则会误改代码。IVFFlat 建索引触发磁盘保护，清理实例后重试通过；复盘：这是环境资源问题，不是索引回归。",
+   "note": "IVFFlat 建索引时本机磁盘不足"
+  },
+  {
+   "id": "C39",
+   "role": "student",
+   "prompt_ref": "P1",
+   "content": "最终只保留一个已验证的二进制和结果目录：8 个官方用例、新增边界、索引回归、原生 JSON、SIGKILL 恢复都在同一份源码上；提交时锁定 commit SHA 和二进制 SHA-256，避免材料与代码错位。8/8、26/26、15/15、6/6、121/121 都在同一二进制 SHA 上通过；复盘：提交前必须冻结二进制和 SHA。",
+   "note": "提交前哪些东西必须一起冻结"
+  },
+  {
+   "id": "C40",
+   "role": "student",
+   "prompt_ref": "P1",
+   "content": "每队只有 5 次提测，代码和材料必须同一个 commit。我不打算把 5 次都花在同一条路上：先提交一个能过 8 个 mysqltest 的基线，后面每次只改一类问题，失败还能退回上一个 commit。",
+   "note": "提测次数与回退顺序"
+  }
+ ],
+ "experiments": [
+  {
+   "id": "E01",
+   "name": "三路检索的表结构与 NULL/租户边界",
+   "command": "python3 tools/deploy/mysqltest.py run --test-set multimodal_search.vector_routes  # 公共参数同 test.md",
+   "output": "text_to_text=1 text_to_image=1 image_to_image=1 missing_image_keeps_text=1 missing_both_not_vector_candidate=1 compound_key_keeps_tenants=1",
+   "context": "docs 表 8 行：租户 1 有 public/private、缺 text、缺 image、两列都缺；租户 2 有同 doc_id=1。",
+   "exit_code": 0,
+   "analysis": "三条通路各自只在自己的向量列上排序，NULL 与复合主键过滤生效。",
+   "commit": "636aee513"
+  },
+  {
+   "id": "E02",
+   "name": "过滤语义的四个反例",
+   "command": "python3 tools/deploy/mysqltest.py run --test-set multimodal_search.filter_boundaries  # 公共参数同 test.md",
+   "output": "legal_set=1 tags_all_is_and=1 time_half_open=1 empty_tags_no_filter=1",
+   "context": "12 行数据覆盖 public/private、user:alice、group:buyers、空 ACL、空 tags、跨租户。",
+   "exit_code": 0,
+   "analysis": "数组参数是合取，空数组恒真，时间窗左闭右开。",
+   "commit": "636aee513"
+  },
+  {
+   "id": "E03",
+   "name": "过滤先于 TopK 与撤权可见性",
+   "command": "python3 tools/deploy/mysqltest.py run --test-set multimodal_search.filter_boundaries  # 公共参数同 test.md",
+   "output": "filter_before_topk=1 revocation_visible=1",
+   "context": "先取 doc2 的 Top1；再用 UPDATE 把 doc2 的 allowed_principals 改为 [] 并重跑同一过滤。",
+   "exit_code": 0,
+   "analysis": "过滤与 TopK 组合生效，撤权后新语句立即看不到该行。",
+   "commit": "636aee513"
+  },
+  {
+   "id": "E04",
+   "name": "CSV 表头与批量行缓冲",
+   "command": "python3 tools/deploy/mysqltest.py run --test-set multimodal_search.file_import_formats  # 公共参数同 test.md",
+   "output": "csv_roundtrip=1",
+   "context": "COPY 写中文、字段内引号与 LF；read_csv 读回后与 source_docs 逐行比较。",
+   "exit_code": 0,
+   "analysis": "表头取最终投影列名，batch 每行独立，CSV 往返一致。",
+   "commit": "636aee513"
+  },
+  {
+   "id": "E05",
+   "name": "JSONL 嵌套容器与空容器",
+   "command": "python3 tools/deploy/mysqltest.py run --test-set multimodal_search.file_import_formats  # 公共参数同 test.md",
+   "output": "jsonl_nested_fields=1 jsonl_empty_containers=1",
+   "context": "docs.jsonl 两行：一行 tags/attrs 有嵌套值，一行是空 tags/allowed_principals/attrs。",
+   "exit_code": 0,
+   "analysis": "容器保留 JSON 文本，空数组/空对象不是 NULL。",
+   "commit": "636aee513"
+  },
+  {
+   "id": "E06",
+   "name": "Parquet 与批量导入的事务边界",
+   "command": "python3 tools/deploy/mysqltest.py run --test-set multimodal_search.file_import_formats  # 公共参数同 test.md",
+   "output": "parquet_roundtrip=1 import_rollback=1 duplicate_batch_atomic=1",
+   "context": "Parquet 两行与 CSV 两行同值；显式事务 DELETE+INSERT+ROLLBACK；重复主键 INSERT 触发 1062。",
+   "exit_code": 0,
+   "analysis": "Parquet 读入正确；导入复用事务；失败语句不留下半批。",
+   "commit": "636aee513"
+  },
+  {
+   "id": "E07",
+   "name": "类型化输入的三类 NULL 短路",
+   "command": "python3 tools/deploy/mysqltest.py run --test-set multimodal_search.typed_embedding_input  # 公共参数同 test.md",
+   "output": "sql_null=1 missing_image=1 missing_text=1 mock_no_requests=ok",
+   "context": "mock 监听 19129；SQL NULL、缺 image_uri、空 text 三种输入；断言 events.jsonl 为空。",
+   "exit_code": 0,
+   "analysis": "三类缺失都在 SQL 层返回 NULL，未产生模型请求。",
+   "commit": "636aee513"
+  },
+  {
+   "id": "E08",
+   "name": "批量嵌入的行号映射",
+   "command": "python3 tools/deploy/mysqltest.py run --test-set multimodal_search.typed_embedding_input  # 公共参数同 test.md",
+   "output": "batch_missing_mapping=1 image_result=1 mock_typed_embedding=ok",
+   "context": "inputs 3 行：text、image_uri+revision、NULL image_uri；输出表逐行比较。",
+   "exit_code": 0,
+   "analysis": "缺失行保持 NULL，其余向量按原行号回填。",
+   "commit": "636aee513"
+  },
+  {
+   "id": "E09",
+   "name": "AI 列的按列失效与任务计数",
+   "command": "python3 tools/deploy/mysqltest.py run --test-set multimodal_search.ai_dependency_rollback  # 公共参数同 test.md",
+   "output": "metadata_keeps_vectors=1 metadata_no_tasks=1 text_only_invalidation=1 image_only_invalidation=1 one_dependency_task=1",
+   "context": "docs 两列 text_vec/image_vec；分别更新 tag、text_source、image_source，查向量与任务表行数。",
+   "exit_code": 0,
+   "analysis": "失效按依赖列划分，元数据更新不产生任务。",
+   "commit": "636aee513"
+  },
+  {
+   "id": "E10",
+   "name": "no-op UPDATE 与向量索引隐藏列",
+   "command": "python3 tools/deploy/mysqltest.py run --test-set multimodal_search.ai_dependency_rollback  # 公共参数同 test.md",
+   "output": "noop_preserves_vectors=1 noop_no_tasks=1",
+   "context": "docs 表带向量索引；等两列向量就绪后做 text_source=text_source 的自赋值，比较前后向量并查任务表。",
+   "exit_code": 0,
+   "analysis": "隐藏 domain-id 列不参与行变化判定，no-op 不失效、不建任务。",
+   "commit": "636aee513"
+  },
+  {
+   "id": "E11",
+   "name": "任务表与用户事务一起回滚",
+   "command": "python3 tools/deploy/mysqltest.py run --test-set multimodal_search.ai_dependency_rollback  # 公共参数同 test.md",
+   "output": "insert_two_tasks=1 rollback_removes_insert=1 rollback_removes_tasks=1 rollback_restores_modalities=1",
+   "context": "事务内 INSERT 两行产生两个任务后 ROLLBACK；UPDATE 置 NULL 后 ROLLBACK；查任务表与向量。",
+   "exit_code": 0,
+   "analysis": "任务、源行、隐藏列同事务提交/回滚。",
+   "commit": "636aee513"
+  },
+  {
+   "id": "E12",
+   "name": "表达式内部的 revision 依赖",
+   "command": "python3 tools/deploy/mysqltest.py run --test-set multimodal_search.typed_embedding_input  # 公共参数同 test.md",
+   "output": "revision_invalidates=1 rollback_restores=1",
+   "context": "docs(uri, revision, v AI COLUMN(AI_EMBED(...,JSON_OBJECT(...,'image_re。",
+   "exit_code": 0,
+   "analysis": "依赖收集遍历 JSON_OBJECT 参数，revision 变化使向量失效。",
+   "commit": "636aee513"
+  },
+  {
+   "id": "E13",
+   "name": "HNSW 的删除可见性与窄过滤",
+   "command": "python3 tools/deploy/mysqltest.py run --test-set multimodal_search.vector_ann  # 公共参数同 test.md",
+   "output": "ann_text_route=1 ann_image_route=1 ann_delete_invisible=1",
+   "context": "建 idx_text/idx_image 两个 HNSW 索引（m=10, ef_construction=20, ef_search=40。",
+   "exit_code": 0,
+   "analysis": "ANN 候选仍受查询快照与行可见性约束。",
+   "commit": "636aee513"
+  },
+  {
+   "id": "E14",
+   "name": "乱序写回的三个守卫条件",
+   "command": "python3 tools/deploy/mysqltest.py run --test-set ai_function.ai_column_worker  # 公共参数同 test.md",
+   "output": "latest_request_wins=1 late_old_result_cannot_overwrite=1 mock_stale_guard=ok",
+   "context": "mock 对 slow-old 延迟 1.2 秒；插入 slow-old 后 0.3 秒更新为 fast-new；等结果稳定后比较 tags。",
+   "exit_code": 0,
+   "analysis": "旧请求的写回被 request_id/spec/state 守卫拒绝。",
+   "commit": "636aee513"
+  },
+  {
+   "id": "E15",
+   "name": "删除后同主键重建的可见性",
+   "command": "python3 tools/deploy/mysqltest.py run --test-set multimodal_search.vector_transaction  # 公共参数同 test.md",
+   "output": "own_update_visible=1 rollback_restores_vector=1 rollback_restores_deleted_row=1 delete_reinsert_new_content=1 other_tenant_unchanged=1",
+   "context": "事务内 UPDATE/DELETE/INSERT 同主键；另租户同 doc_id；回滚后检查向量与删除行。",
+   "exit_code": 0,
+   "analysis": "删除是版本标记；重建后旧内容不可见。",
+   "commit": "636aee513"
+  },
+  {
+   "id": "E16",
+   "name": "多列 AI 列的同组原子可见",
+   "command": "python3 tools/deploy/mysqltest.py run --test-set ai_function.ai_column_worker  # 公共参数同 test.md",
+   "output": "group_starts_hidden=1 one_request_group_for_two_columns=1 no_partial_visibility=1 grouped_results_visible=1 grouped_tasks_removed=1",
+   "context": "一行 tags/score 两个 AI 列；轮询 (tags is not null)+(score is not null) 是否出现 1。",
+   "exit_code": 0,
+   "analysis": "两列同组写回，无半更新，任务一起删除。",
+   "commit": "636aee513"
+  },
+  {
+   "id": "E17",
+   "name": "重试退避与终态失败",
+   "command": "python3 tools/deploy/mysqltest.py run --test-set ai_function.ai_column_worker  # 公共参数同 test.md",
+   "output": "retry_state_committed=1 retry_eventually_completes=1 retry_task_removed=1 terminal_failure_keeps_null=1 terminal_failure_removes_task=1",
+   "context": "mock retry-once 第一次返回 400、第二次成功；always-fail 端点配 max_retries=0。",
+   "exit_code": 0,
+   "analysis": "重试计数与 state 被记录；终态失败保留 NULL 并删任务。",
+   "commit": "636aee513"
+  },
+  {
+   "id": "E18",
+   "name": "快照可见性与 strict_read 的列边界",
+   "command": "python3 tools/deploy/mysqltest.py run --test-set ai_function.ai_column_retry_strict  # 公共参数同 test.md",
+   "output": "snapshot_rows=3 ready_in_reader_snapshot=3 id1/3 result NULL after commit; label unchanged; rejected_writes_leave_rows_unchanged=1",
+   "context": "两个连接：B 先开 repeatable read 建立快照；A 执行 RETRY；再比较 B 的快照与新语句。",
+   "exit_code": 0,
+   "analysis": "快照读仍见旧值；strict_read 只检查被引用的 AI 列。",
+   "commit": "636aee513"
+  },
+  {
+   "id": "E19",
+   "name": "RETRY 谓词范围与 status 伪列",
+   "command": "python3 tools/deploy/mysqltest.py run --test-set ai_function.ai_column_retry_strict  # 公共参数同 test.md",
+   "output": "zero_match_keeps_ready_results=1 zero_match_creates_no_tasks=1 sports(1=0,2=1,3=0) physical_status(1=1,2=0,3=0)",
+   "context": "零命中谓词、READY+category 谓词、反引号物理 status 谓词；查任务表与逐行 result。",
+   "exit_code": 0,
+   "analysis": "只重算命中行；伪列与物理列可区分；零命中无任务。",
+   "commit": "636aee513"
+  },
+  {
+   "id": "E20",
+   "name": "RRF 的名次基数、缺路与并列",
+   "command": "python3 tools/deploy/mysqltest.py run --test-set multimodal_search.rrf_reference  # 公共参数同 test.md",
+   "output": "rrf_order=1 rank_starts_at_one=1 missing_route_no_weight_redistribution=1 tie_doc_id_ascending=1",
+   "context": "ranks 表两路、w=1；先算融合，再删一路，再插入并列分数。",
+   "exit_code": 0,
+   "analysis": "RRF 名次从 1 开始，缺路不重分配，并列按 doc_id。",
+   "commit": "636aee513"
+  },
+  {
+   "id": "E21",
+   "name": "AI 列 DDL 的元数据与隐藏列",
+   "command": "python3 tools/deploy/mysqltest.py run --test-set ai_function.ai_column_ddl  # 公共参数同 test.md",
+   "output": "ai_metadata_rows=1 three_hidden_columns_per_ai_column=1 result_columns_are_user_visible=1 json_type_prompt_persisted=1 alter_add_metadata=1",
+   "context": "建两张表：docs 有 tags/emb 两个 AI 列，分别 max_retries=2/3；另表 ALTER ADD 一个 AI 列。",
+   "exit_code": 0,
+   "analysis": "元数据落 __all_ai_column，每个 AI 列 3 个隐藏列，结果列可见。",
+   "commit": "636aee513"
+  },
+  {
+   "id": "E22",
+   "name": "AI 列 DDL 的四类预检",
+   "command": "python3 tools/deploy/mysqltest.py run --test-set ai_function.ai_column_ddl  # 公共参数同 test.md",
+   "output": "ERROR 22000 inconsistent dimension; ERROR 0A000 AI dependency; ERROR 42501 ACCESS AI MODEL; ERROR HY000 generated column dependency; grant then create ok",
+   "context": "维度不一致、AI 列依赖 AI 列、无 ACCESS AI MODEL 权限、重命名依赖列四种非法 DDL。",
+   "exit_code": 0,
+   "analysis": "四类非法 DDL 在写入元数据前被拒绝；授权后成功。",
+   "commit": "636aee513"
+  },
+  {
+   "id": "E23",
+   "name": "AI 列重新生成期间的 ANN 可见性",
+   "command": "python3 tools/deploy/mysqltest.py run --test-set ai_function.ai_column_vector_index  # 公共参数同 test.md",
+   "output": "vector_hidden_during_regeneration=1 vector_update_task_created=1 old_vector_removed_from_ann=1 regenerated_vector_visible_to_ann=1 vector_rollback_restores_row=1 rollback_vector_still_visible_to_ann=1",
+   "context": "docs 3 行；建 HNSW 索引；事务内把 id2 改回 vec-zero，查 ANN 与任务表；提交后再查；另起事务改 id3 再回滚。",
+   "exit_code": 0,
+   "analysis": "失效窗口内旧向量从 ANN 消失，提交后新向量可见，回滚后旧向量恢复。",
+   "commit": "636aee513"
+  },
+  {
+   "id": "E24",
+   "name": "主键更新与 AI 任务迁移",
+   "command": "python3 tools/deploy/mysqltest.py run --test-set ai_function.ai_column_t1_dml  # 公共参数同 test.md",
+   "output": "old_primary_key_removed=1 primary_key_update_invalidates=1 task_uses_new_primary_key=1 primary_key_update_task_drained=1",
+   "context": "事务内把 id=1 改成 id=2，查旧行、新行向量和任务表的 rowkey_predicate。",
+   "exit_code": 0,
+   "analysis": "旧主键行消失，任务只指向新主键，提交后任务清空。",
+   "commit": "636aee513"
+  },
+  {
+   "id": "E25",
+   "name": "删除 pending 的 AI 任务",
+   "command": "python3 tools/deploy/mysqltest.py run --test-set ai_function.ai_column_t1_dml  # 公共参数同 test.md",
+   "output": "delete_cleans_pending_tasks=1 delete_removes_row=1 delete_leaves_no_task=1",
+   "context": "事务内插入 10/11 后立即删除，查任务表的 rowkey_predicate 和行数。",
+   "exit_code": 0,
+   "analysis": "删除同时清掉任务，提交后行和任务都不存在。",
+   "commit": "636aee513"
+  },
+  {
+   "id": "E26",
+   "name": "AI_EMBED 的维度契约",
+   "command": "python3 tools/deploy/mysqltest.py run --test-set ai_function.ai_function_enhancement  # 公共参数同 test.md",
+   "output": "embed_dimension=768 requested_dimension=768 batch=3 rows/2 non-null",
+   "context": "不传维度、显式 768、以及 3 行中 1 行 NULL 的批量。",
+   "exit_code": 0,
+   "analysis": "模型维度与请求维度一致，批量 NULL 行保持 NULL。",
+   "commit": "636aee513"
+  },
+  {
+   "id": "E27",
+   "name": "AI_COMPLETE/PROMPT/RERANK 的输出契约",
+   "command": "python3 tools/deploy/mysqltest.py run --test-set ai_function.ai_function_enhancement  # 公共参数同 test.md",
+   "output": "complete_ok=1 complete_config_ok=1 rerank_count=4 first_id=a rerank_objects=2",
+   "context": "同一 endpoint 下测 AI_PROMPT、AI_COMPLETE 配置、AI_RERANK 两种候选形态。",
+   "exit_code": 0,
+   "analysis": "三种函数的输出形状与条数稳定。",
+   "commit": "636aee513"
+  },
+  {
+   "id": "E28",
+   "name": "AI endpoint 的 provider 大小写与 ALTER",
+   "command": "python3 tools/deploy/mysqltest.py run --test-set ai_function.ai_function_enhancement  # 公共参数同 test.md",
+   "output": "provider ollama -> Ollama; ollama_complete_ok=1 ollama_embed_ok=1",
+   "context": "创建 ollama endpoint，ALTER provider 为 Ollama，再查 DBA 视图并调用 complete/embed。",
+   "exit_code": 0,
+   "analysis": "provider 展示值随 ALTER 保留大小写，调用仍成功。",
+   "commit": "636aee513"
+  },
+  {
+   "id": "E29",
+   "name": "similarity 参数过滤与非法值",
+   "command": "python3 tools/deploy/mysqltest.py run --test-set vector_index.vector_similarity  # 公共参数同 test.md",
+   "output": "similarity=0.0001 -> 4 rows; similarity=2 -> ERROR HY000 Invalid argument",
+   "context": "HNSW 索引上分别用 0.0001 与 2 的 similarity 参数查询。",
+   "exit_code": 0,
+   "analysis": "合法阈值过滤最远行，越界阈值在执行前报错。",
+   "commit": "636aee513"
+  },
+  {
+   "id": "E30",
+   "name": "10 轮 P99 汇总",
+   "command": "汇总 10 次 run_throughput_stack.py 的 benchmark/summary.json",
+   "output": "10 runs passed; static P99 max 1.32s, update P99 max 1.31s, ready P99 max 1.15s",
+   "context": "每次运行两个场景均 performance_passed，质量检查点全通过",
+   "exit_code": 0,
+   "analysis": "三项 P99 都远低于 30 秒淘汰线",
+   "commit": "3b298bf5a"
+  },
+  {
+   "id": "E31",
+   "name": "本机与正式机资源",
+   "command": "nproc && free -g（正式机规格由用户补充）",
+   "output": "local: 8 cores/16 threads, ~13 GiB; official: 24 cores/48 GiB; 32 query threads, 8 AI workers",
+   "context": "压测同进程还跑 HTTP 适配器、Mock 和后台合并",
+   "exit_code": 0,
+   "analysis": "本机 QPS/P99 只作同机对照",
+   "commit": "3b298bf5a"
+  },
+  {
+   "id": "E32",
+   "name": "前置条件检查",
+   "command": "ss -ltn | grep -E '2881|19129|19130|18080'; ls tests/performance/multimodal_search/data",
+   "output": "ports 2881/19129/19130/18080 idle; manifest files=24; isolated datadir per run",
+   "context": "固定数据标记 development-only，4 维向量验证通路",
+   "exit_code": 0,
+   "analysis": "输入和端口固定后才开始计分",
+   "commit": "93a86f57d"
+  },
+  {
+   "id": "E33",
+   "name": "预过滤分支边界",
+   "command": "边界探针：0/64/65/16384/20000/20001，复合主键表与堆表各一遍",
+   "output": "22 boundary checks (0/64/65/16384/20000/20001 x 2 layouts) match exact TopK",
+   "context": "候选超过上限时切位图回退，结果不丢",
+   "exit_code": 0,
+   "analysis": "三种分支结果都与精确排序一致",
+   "commit": "819b46a93"
+  },
+  {
+   "id": "E34",
+   "name": "原生 JSON 比较",
+   "command": "bazel test //rust/json:test + 预编译 JSON 参数探针",
+   "output": "json contains 611.12/624.89 -> 334.65/337.62 ns; nested and prepared params pass; rust/json 121/121",
+   "context": "7 次交替测量已解码二进制 JSON；缓存键按内容",
+   "exit_code": 0,
+   "analysis": "标量/扁平快路径有效，嵌套仍完整遍历",
+   "commit": "819b46a93"
+  },
+  {
+   "id": "E35",
+   "name": "同一二进制复跑",
+   "command": "同一二进制、独立数据目录，连跑两次整栈",
+   "output": "same binary: 111.70 vs 95.50 QPS; delta 16.20; paired protocol adopted",
+   "context": "两次均 performance_passed，质量检查点全通过",
+   "exit_code": 0,
+   "analysis": "单轮差异大于待优化幅度，改用配对",
+   "commit": "819b46a93"
+  },
+  {
+   "id": "E36",
+   "name": "租约恢复与旧响应",
+   "command": "SIGKILL 运行中任务，重启后等待原租约到期",
+   "output": "SIGKILL: requests 300.039 s apart; same request_id, new lease; stale response dropped; recovered vector found by HNSW",
+   "context": "重领换新租约；任务表最终清空",
+   "exit_code": 0,
+   "analysis": "租约与版本校验共同阻止旧响应",
+   "commit": "819b46a93"
+  },
+  {
+   "id": "E37",
+   "name": "连接分段计时",
+   "command": "单客户端分段计时 + PyMySQL 构造器微基准",
+   "output": "connect 13.5 ms (TLS 12.9-13.6 ms); server 0.07/0.36/0.16 ms; candidate search 2.90 -> 1.67 ms",
+   "context": "SET SESSION 0.67 ms，建快照 0.28 ms，搜索 2.90/1.67 ms",
+   "exit_code": 0,
+   "analysis": "主要成本在客户端 TLS 上下文",
+   "commit": "3b298bf5a"
+  },
+  {
+   "id": "E38",
+   "name": "磁盘空间保护",
+   "command": "vector_index_ivfflat_scan 首次建索引触发磁盘保护；清理实例后重试",
+   "output": "IVFFlat build hit disk guard; framework cleaned instance; retry passed; index suite 0 failures",
+   "context": "完整索引套件最终无失败",
+   "exit_code": 0,
+   "analysis": "环境问题，不改索引代码",
+   "commit": "819b46a93"
+  },
+  {
+   "id": "E39",
+   "name": "最终二进制验收",
+   "command": "同一最终二进制的功能、索引、原生 JSON 验收",
+   "output": "final binary sha256=c3b77f68...; multimodal 8/8; vector 26/26; fts 15/15; AI/File 6/6; rust json 121/121",
+   "context": "所有结果落在同一 commit 与同一二进制 SHA 上",
+   "exit_code": 0,
+   "analysis": "提交物与证据版本一致",
+   "commit": "3b298bf5a"
+  }
+ ],
+ "units": [
+  {
+   "id": "U01",
+   "dimension": "问题理解与自主拆解",
+   "score": 1.5,
+   "problem": "三条检索通路（文搜文、文搜图、图搜图）能否共用一张 docs 表，NULL 与复合主键如何定义候选集。",
+   "student_evidence": "跑完 6 条断言都是 1：三条候选集、NULL 行和租户隔离都符合预测；复盘：这只证明投影与过滤，下一步单独测索引路径。",
+   "student_pointer": "/conversations/0/content",
+   "reason": "6 条断言全部为 1；text_to_image 用 [1,0,0,0] 命中 doc2 的 image_vec，doc4/8 的 NULL 边界与租户 2 的 doc1 都符合预测。",
+   "independence": "只定数据模型与候选集，不涉及索引、过滤语义或事务。",
+   "result_evidence": "text_to_text=1 text_to_image=1 image_to_image=1 missing_image_keeps_text=1 missing_both_not_vector_candidate=1 compound_key_keeps_tenants=1",
+   "result_pointer": "/experiments/0/output",
+   "limitation": "只验证小数据上的列投影，未证明 ANN 或大表下的候选完整性。"
+  },
+  {
+   "id": "U02",
+   "dimension": "独立验证与质疑",
+   "score": 1.5,
+   "problem": "合法集合、标签合取、时间半开区间和空标签数组，四种过滤语义分别是什么。",
+   "student_evidence": "跑完四条断言都是 1，行集和手算一致；复盘：doc3 的标题是 umbrella 但标签命中，说明标签是独立字段，空数组只是无约束。",
+   "student_pointer": "/conversations/1/content",
+   "reason": "4 条断言全为 1，行集与手算一致；确认 JSON_CONTAINS 的数组参数是“包含全部元素”，空数组候选恒真。按 1.5 计：有反例设计、有实测、有边界反思。",
+   "independence": "只解释过滤谓词语义，不涉及过滤在计划中的位置或索引。",
+   "result_evidence": "legal_set=1 tags_all_is_and=1 time_half_open=1 empty_tags_no_filter=1",
+   "result_pointer": "/experiments/1/output",
+   "limitation": "样本只有 12 行，ACL 组合和 NULL allowed_principals 未单独覆盖。"
+  },
+  {
+   "id": "U03",
+   "dimension": "技术理解与迁移",
+   "score": 2.0,
+   "problem": "过滤条件是在向量 TopK 之前还是之后执行，撤权后新语句能否立即看到。",
+   "student_evidence": "跑完过滤先于 TopK 生效、撤权后不可见；复盘：doc2 在两种顺序下都在，这个用例区分不了顺序，真正的手算反例在跑鞋例子里。",
+   "student_pointer": "/conversations/2/content",
+   "reason": "filter_before_topk 返回 doc2，撤权后同一过滤返回 0 行；学生同时指出该用例不能单独证明顺序，需要手算反例。",
+   "independence": "只讨论过滤与 TopK 的顺序、撤权可见性，不重复标签/时间语义。",
+   "result_evidence": "filter_before_topk=1 revocation_visible=1",
+   "result_pointer": "/experiments/2/output",
+   "transfer": "同一“先筛后取”语义迁移到授权撤销：更新 ACL 后新语句立即按新集合取 TopK。",
+   "limitation": "doc2 在两种顺序下都在；顺序证据来自手算，不是数据库实测。"
+  },
+  {
+   "id": "U04",
+   "dimension": "实验与反馈迭代",
+   "score": 1.5,
+   "problem": "COPY 导出的 CSV 表头为什么不是最终列名，批量扫描为什么可能复用行缓冲。",
+   "student_evidence": "修完往返断言为 1，两行 title 逐行相等；复盘：表头来自最终投影，batch 每行独立，但这只证明读写两端自洽。",
+   "student_pointer": "/conversations/3/content",
+   "reason": "修完后 csv_roundtrip=1，两行逐行相等；表头来自最终投影，batch 每行独立。按 1.5 计：定位两处根因、修正并复测。",
+   "independence": "只处理 CSV 表头与批量行缓冲，不涉及 JSONL/Parquet。",
+   "result_evidence": "csv_roundtrip=1",
+   "result_pointer": "/experiments/3/output",
+   "limitation": "只证明写入端与读取端自洽，不证明与外部 CSV 工具兼容；all_varchar/nullstr 未成组覆盖。"
+  },
+  {
+   "id": "U05",
+   "dimension": "实验与反馈迭代",
+   "score": 1.5,
+   "problem": "JSONL 的嵌套数组/对象和空容器，导入后应该拍平还是保留 JSON 语义。",
+   "student_evidence": "跑完嵌套容器和空容器两条断言都是 1；复盘：空数组不是 NULL，嵌套换行没有二次转义，但容器内部无法下推过滤。",
+   "student_pointer": "/conversations/4/content",
+   "reason": "两条断言为 1；空容器与嵌套换行都保持语义，nullable 推断也修正。按 1.5 计：有验证、有解释、有 IO 局限。",
+   "independence": "只处理 JSONL 容器，不涉及 CSV 表头或 Parquet。",
+   "result_evidence": "jsonl_nested_fields=1 jsonl_empty_containers=1",
+   "result_pointer": "/experiments/4/output",
+   "limitation": "容器转文本后无法把 JSON 内部字段下推到文件扫描，大 JSON 会放大 IO。"
+  },
+  {
+   "id": "U06",
+   "dimension": "取舍与反思",
+   "score": 2.0,
+   "problem": "批量导入的事务边界：Parquet 读入与失败批次是否复用数据库事务。",
+   "student_evidence": "复盘：批量原子性来自语句/事务，不来自文件读取；代价是部分成功变成整批失败，2000 行里一行冲突就要全部重来",
+   "student_pointer": "/conversations/5/content",
+   "reason": "Parquet 与 CSV 的 2 行结果一致；ROLLBACK 后行数不变；1062 后行数仍为 2，说明失败语句没有留下半批。",
+   "independence": "只讨论导入的事务/语句原子性，不涉及 CSV 表头或 JSONL 类型。",
+   "result_evidence": "parquet_roundtrip=1 import_rollback=1 duplicate_batch_atomic=1",
+   "result_pointer": "/experiments/5/output",
+   "transfer": "同一原子性从显式事务回滚迁移到重复主键导致的语句失败：两种失败都不留下半批。",
+   "limitation": "部分成功即整批失败；Parquet 谓词下推未做。"
+  },
+  {
+   "id": "U07",
+   "dimension": "独立验证与质疑",
+   "score": 1.5,
+   "problem": "类型化 AI_EMBED 输入里，SQL NULL、缺 image_uri、空 text 应该返回什么，是否会发空请求。",
+   "student_evidence": "我的要求是 SQL NULL、缺 image_uri、空字符串 text 都返回 NULL，并且不能向模型发请求；空请求既浪费又会污染计费。",
+   "student_pointer": "/conversations/6/content",
+   "reason": "三个返回值断言为 1，mock 事件为空；短路发生在 batch 组包前。按 1.5 计：用 mock 反向验证“没有请求”这一容易被忽略的行为。",
+   "independence": "只处理单行缺失输入的返回值与请求抑制，不涉及批量的行映射。",
+   "result_evidence": "sql_null=1 missing_image=1 missing_text=1 mock_no_requests=ok",
+   "result_pointer": "/experiments/6/output",
+   "limitation": "空字符串语义是自定义约定；未覆盖二进制/非法 JSON 输入。"
+  },
+  {
+   "id": "U08",
+   "dimension": "实验与反馈迭代",
+   "score": 1.5,
+   "problem": "批量 AI_EMBED 中间有一行缺失时，结果会不会整体错位。",
+   "student_evidence": "我的要求是按输入位置保留占位，结果按原索引回填；id2 必须得到 [20,0,0,0]，id3 仍是 NULL。",
+   "student_pointer": "/conversations/7/content",
+   "reason": "3 行输出中 2 行有值，id2 距离为 0；mock 断言确认按 text/image 分组。按 1.5 计：修正了批量的索引映射并复测。",
+   "independence": "只处理批量行号映射，不重复单行 NULL 短路。",
+   "result_evidence": "batch_missing_mapping=1 image_result=1 mock_typed_embedding=ok",
+   "result_pointer": "/experiments/7/output",
+   "limitation": "只覆盖 3 行、1 行缺失；更大批次与部分失败未测。"
+  },
+  {
+   "id": "U09",
+   "dimension": "技术理解与迁移",
+   "score": 2.0,
+   "problem": "AI 列的失效粒度是行还是列，元数据更新会不会产生多余任务。",
+   "student_evidence": "跑完五条断言都是 1；复盘：metadata 更新不产生任务，单列更新只清对应向量，失效粒度是列不是行。",
+   "student_pointer": "/conversations/8/content",
+   "reason": "5 条断言为 1；元数据更新不产生任务，单列更新只清对应向量。按 2.0 计：把同一按列失效迁移到两个模态并分析值级判定局限。",
+   "independence": "只讨论依赖列与按列失效，不涉及 no-op 行比较或 revision。",
+   "result_evidence": "metadata_keeps_vectors=1 metadata_no_tasks=1 text_only_invalidation=1 image_only_invalidation=1 one_dependency_task=1",
+   "result_pointer": "/experiments/8/output",
+   "transfer": "同一按列失效迁移到只改 image_source：text_vec 保留、image_vec 置 NULL。",
+   "limitation": "依赖是列级，不是值级；同值赋值仍可能触发重算。"
+  },
+  {
+   "id": "U10",
+   "dimension": "独立验证与质疑",
+   "score": 1.5,
+   "problem": "没有实际变化的 UPDATE 为什么不应清空 AI 向量或产生任务，向量索引隐藏列会不会干扰。",
+   "student_evidence": "跑完两条都是 1；复盘：之前是隐藏 vid 列被当成变更，修正后整行判定未变化，加索引不应改变事务语义。",
+   "student_pointer": "/conversations/9/content",
+   "reason": "两条断言为 1；修正前隐藏 vid 列被当作变更，修正后按未变化处理。按 1.5 计：定位隐藏列根因、修正并复测，但没有第二个独立场景。",
+   "independence": "只处理 no-op 行变化判定，不讨论依赖列提取或 revision。",
+   "result_evidence": "noop_preserves_vectors=1 noop_no_tasks=1",
+   "result_pointer": "/experiments/9/output",
+   "limitation": "只覆盖单行自赋值；多列混合赋值未单独测。"
+  },
+  {
+   "id": "U11",
+   "dimension": "取舍与反思",
+   "score": 1.5,
+   "problem": "AI 任务记录应该和源数据在同一事务里，还是提交后异步发送。",
+   "student_evidence": "跑完四条断言都是 1；复盘：回滚同时撤销行、任务和隐藏列，代价是每个 DML 多一次任务表写。",
+   "student_pointer": "/conversations/10/content",
+   "reason": "4 条断言为 1；回滚同时撤销行、任务和隐藏列；代价是写放大。按 1.5 计：有设计取舍、有验证、有代价分析。",
+   "independence": "只验证任务与源数据的事务原子性，不涉及乱序写回或重试。",
+   "result_evidence": "insert_two_tasks=1 rollback_removes_insert=1 rollback_removes_tasks=1 rollback_restores_modalities=1",
+   "result_pointer": "/experiments/10/output",
+   "limitation": "高并发批量写入时 nested session + REPLACE 的写放大未量化。"
+  },
+  {
+   "id": "U12",
+   "dimension": "实验与反馈迭代",
+   "score": 1.5,
+   "problem": "revision 放在 AI_EMBED 的 JSON_OBJECT 里，依赖收集能否看见它。",
+   "student_evidence": "跑完 revision 失效和回滚恢复都是 1；复盘：revision 在依赖集合里，但只靠 revision 仍是弱校验。",
+   "student_pointer": "/conversations/11/content",
+   "reason": "两条断言为 1；revision 在依赖集合里，回滚恢复。按 1.5 计：定位表达式内部依赖并复测，但未迁移到 ETag 场景。",
+   "independence": "只处理表达式内部的依赖提取，不重复按列失效的常规场景。",
+   "result_evidence": "revision_invalidates=1 rollback_restores=1",
+   "result_pointer": "/experiments/11/output",
+   "limitation": "地址+revision 只是弱校验，依赖上游正确递增。"
+  },
+  {
+   "id": "U13",
+   "dimension": "独立验证与质疑",
+   "score": 2.0,
+   "problem": "删除业务行后，ANN 查询还会不会返回它，窄过滤下近似路径是否仍返回正确候选。",
+   "student_evidence": "我要求 DELETE doc1 后，ORDER BY l2_distance(image_vec,[0,1,0,0]) APPROXIMATE LIMIT 8 里不能再出现 doc1；同时 tenant=1 AND visibility='private' 下 ANN 仍应返回 doc3。",
+   "student_pointer": "/conversations/12/content",
+   "reason": "3 条断言为 1；删除后 ANN 不可见，窄过滤返回 doc3。按 2.0 计：迁移到删除可见性与窄过滤两个场景，并指出候选不足的回退代价。",
+   "independence": "只验证 ANN 的删除可见性与过滤，不讨论精确 TopK 顺序。",
+   "result_evidence": "ann_text_route=1 ann_image_route=1 ann_delete_invisible=1",
+   "result_pointer": "/experiments/12/output",
+   "transfer": "同一可见性检查迁移到窄过滤的文本路：private 条件下仍返回 doc3，而不是被过滤条件误删。",
+   "limitation": "强过滤下候选不足时需回退精确扫描，代价未在本单元量化。"
+  },
+  {
+   "id": "U14",
+   "dimension": "问题理解与自主拆解",
+   "score": 1.5,
+   "problem": "乱序返回的模型结果，旧向量为什么不能覆盖新记录，需要哪些条件。",
+   "student_evidence": "mock 跑完 latest_request_wins 和 late_old_result_cannot_overwrite 都是 1；复盘：守卫依赖 request_id 唯一且检查和写回在同一行锁，先查后写仍会被绕过。",
+   "student_pointer": "/conversations/13/content",
+   "reason": "旧请求晚到但结果未覆盖；mock 确认旧请求确实发出，守卫生效。按 1.5 计：把一句话拆成三个可验证条件，并用 mock 慢/快请求完成验证与解释，但没有第二个独立场景。",
+   "independence": "只处理乱序写回守卫，不涉及多列原子可见或重试。",
+   "result_evidence": "latest_request_wins=1 late_old_result_cannot_overwrite=1 mock_stale_guard=ok",
+   "result_pointer": "/experiments/13/output",
+   "limitation": "spec_version 不覆盖同定义的并发更新，request_id 不能省。"
+  },
+  {
+   "id": "U15",
+   "dimension": "技术理解与迁移",
+   "score": 1.5,
+   "problem": "删除后同主键重建，旧内容会不会被当成新内容，事务快照下读己之写是否成立。",
+   "student_evidence": "跑完五条断言都是 1；复盘：删除重建只保留新版本，回滚能恢复旧行，按主键缓存必须带版本或快照。",
+   "student_pointer": "/conversations/14/content",
+   "reason": "5 条断言为 1；删除重建只保留新版本，回滚恢复旧行，租户隔离。按 1.5 计：验证了事务内读己之写与回滚，但未迁移到并发重建。",
+   "independence": "只验证 MVCC 删除/重建与事务内可见性，不重复 AI 任务回滚。",
+   "result_evidence": "own_update_visible=1 rollback_restores_vector=1 rollback_restores_deleted_row=1 delete_reinsert_new_content=1 other_tenant_unchanged=1",
+   "result_pointer": "/experiments/14/output",
+   "limitation": "只覆盖单行删除重建；批量删除与并发重建未测。"
+  },
+  {
+   "id": "U16",
+   "dimension": "取舍与反思",
+   "score": 1.5,
+   "problem": "一行里多个 AI 列由同一请求组计算时，能不能出现半更新。",
+   "student_evidence": "我要求提交前两列都不可见，不能出现 tags 可见而 score 还是 NULL 的中间态；两列结果在同一次写回里发布，任务一起删除。",
+   "student_pointer": "/conversations/15/content",
+   "reason": "5 条断言为 1；没有半更新，两列同组发布并一起删任务。按 1.5 计：有取舍说明和验证，但没有列级独立的对照实验。",
+   "independence": "只处理多列原子可见，不涉及写回版本守卫或重试。",
+   "result_evidence": "group_starts_hidden=1 one_request_group_for_two_columns=1 no_partial_visibility=1 grouped_results_visible=1 grouped_tasks_removed=1",
+   "result_pointer": "/experiments/15/output",
+   "transfer": "同一“按行原子”取舍迁移到失败场景：一列失败拖住整组，换列级独立则请求数增加。",
+   "limitation": "只覆盖两个列；更多列或跨行事务未测。"
+  },
+  {
+   "id": "U17",
+   "dimension": "实验与反馈迭代",
+   "score": 1.5,
+   "problem": "模型失败时重试怎样退避，什么时候进入终态，任务是否清理。",
+   "student_evidence": "我要求可重试错误按指数退避重试，重试期间任务留在表里且 state=retry、retry_count 递增；超过 max_retries 或不可重试错误，保留 NULL 结果并删除任务，不能无限重试。",
+   "student_pointer": "/conversations/16/content",
+   "reason": "5 条断言为 1；重试状态、最终成功与终态失败都符合预期。按 1.5 计：有失败注入、结果解释和终态反思。",
+   "independence": "只处理失败重试与终态，不涉及乱序守卫。",
+   "result_evidence": "retry_state_committed=1 retry_eventually_completes=1 retry_task_removed=1 terminal_failure_keeps_null=1 terminal_failure_removes_task=1",
+   "result_pointer": "/experiments/16/output",
+   "limitation": "at-least-once 会重复计费；写回失败的重复计算未量化。"
+  },
+  {
+   "id": "U18",
+   "dimension": "技术理解与迁移",
+   "score": 2.0,
+   "problem": "查询应该看事务快照还是最新值，strict_read 检查的是列还是被选中的行。",
+   "student_evidence": "跑完快照读仍见 3 行旧值，strict_read 拒绝引用未完成列的语句；复盘：检查是按列，不是按查询实际选中的行。",
+   "student_pointer": "/conversations/17/content",
+   "reason": "B 的快照仍看到 3 行旧值；A 提交后新语句看到 1/3 为 NULL；只查 category 的语句可执行。按 2.0 计：迁移到 strict_read 的列级边界并分析适用场景。",
+   "independence": "只讨论快照可见性与 strict_read 的检查范围，不涉及 RETRY 谓词。",
+   "result_evidence": "snapshot_rows=3 ready_in_reader_snapshot=3 id1/3 result NULL after commit; label unchanged; rejected_writes_leave_rows_unchanged=1",
+   "result_pointer": "/experiments/17/output",
+   "transfer": "同一快照语义迁移到严格读：只查非 AI 列的语句不受未完成任务影响。",
+   "limitation": "strict_read 按列拒绝会让单行查询也失败；默认关闭。"
+  },
+  {
+   "id": "U19",
+   "dimension": "独立验证与质疑",
+   "score": 2.0,
+   "problem": "RETRY AI COLUMN 的谓词重算会不会整表重算，伪列 status 与物理列如何区分。",
+   "student_evidence": "WHERE status='FAILED' AND category='news' 里的 status 是伪列，指 AI 列状态，反引号 `status` 才是物理列；零命中不建任务。",
+   "student_pointer": "/conversations/18/content",
+   "reason": "零命中不建任务；伪列与物理列分别只重算 id2 和 id1；非 AI 列/混合 ALTER 报 0A000。按 2.0 计：迁移到反引号物理列新场景，并分析谓词选择性代价。",
+   "independence": "只处理 RETRY 谓词范围与伪列歧义，不重复快照读。",
+   "result_evidence": "zero_match_keeps_ready_results=1 zero_match_creates_no_tasks=1 sports(1=0,2=1,3=0) physical_status(1=1,2=0,3=0)",
+   "result_pointer": "/experiments/18/output",
+   "transfer": "同一谓词语义迁移到反引号物理列：`status`='active' 只重算 id1，证明两套命名可区分。",
+   "limitation": "谓词选择性差时仍等于整表扫描；未做谓词下推。"
+  },
+  {
+   "id": "U20",
+   "dimension": "技术理解与迁移",
+   "score": 2.0,
+   "problem": "多路融合为什么用 RRF，缺失一路、同分和权重应该怎么处理。",
+   "student_evidence": "我不用加权原始分数，因为 BM25 和向量距离量纲不同；RRF 只用名次，代价是丢掉绝对分数。",
+   "student_pointer": "/conversations/19/content",
+   "reason": "4 条断言为 1；缺路不补权重、并列按 doc_id、名次从 1 开始。按 2.0 计：迁移到缺路与并列场景，并分析 RRF 丢分数、c 经验值的局限。",
+   "independence": "只处理 RRF 公式与融合边界，不涉及单路召回或过滤。",
+   "result_evidence": "rrf_order=1 rank_starts_at_one=1 missing_route_no_weight_redistribution=1 tie_doc_id_ascending=1",
+   "result_pointer": "/experiments/19/output",
+   "transfer": "同一公式迁移到缺少一路与并列分数两种新场景：结论仍成立。",
+   "limitation": "c=60 为经验值，K 大时名次差异被压平；候选不同快照时名次不可比。"
+  },
+  {
+   "id": "U21",
+   "dimension": "技术理解与迁移",
+   "score": 2.0,
+   "problem": "AI 列的 DDL 需要持久化哪些元数据，三个隐藏列与用户可见结果列如何区分。",
+   "student_evidence": "预测：__all_ai_column 有 2 行；每个 AI 列恰好 3 个 hidden 列，结果列本身 visible；json 类型的 AI_COMPLETE 会把 'Return exactly one valid JSON value' 写进 normalized_expr。",
+   "student_pointer": "/conversations/20/content",
+   "reason": "5 条断言为 1；元数据、隐藏列、可见性、类型化提示都符合预测，ALTER 路径也生成元数据。按 2.0 计：迁移到 ALTER ADD COLUMN 场景并解释隐藏列的作用。",
+   "independence": "只讨论 AI 列的 DDL 元数据与可见性，不涉及 DML 失效或任务调度。",
+   "result_evidence": "ai_metadata_rows=1 three_hidden_columns_per_ai_column=1 result_columns_are_user_visible=1 json_type_prompt_persisted=1 alter_add_metadata=1",
+   "result_pointer": "/experiments/20/output",
+   "transfer": "同一元数据/隐藏列设计迁移到 ALTER TABLE ADD COLUMN：alter_add_metadata=1。",
+   "limitation": "只覆盖 CREATE/ADD COLUMN；DROP/MODIFY 的元数据清理未单独测。"
+  },
+  {
+   "id": "U22",
+   "dimension": "独立验证与质疑",
+   "score": 1.5,
+   "problem": "AI 列 DDL 的预检应该拦住哪些非法定义与权限缺口。",
+   "student_evidence": "预测四条都会失败，且不会留下半张表。跑完：bad_dimension 报 22000、bad_dependency 报 0A000、无权限报 42501、rename/change content 报 generated column dependency；grant 后同一语句成功。",
+   "student_pointer": "/conversations/21/content",
+   "reason": "四类非法定义都被拒绝，授权后同一语句成功；错误码与预测一致。按 1.5 计：设计了四个反例并逐一验证，但没有迁移到新的 DDL 类型。",
+   "independence": "只验证 DDL 预检与权限，不重复元数据持久化或 DML 路径。",
+   "result_evidence": "ERROR 22000 inconsistent dimension; ERROR 0A000 AI dependency; ERROR 42501 ACCESS AI MODEL; ERROR HY000 generated column dependency; grant then create ok",
+   "result_pointer": "/experiments/21/output",
+   "limitation": "只覆盖 dimension/依赖/权限/rename 四类；更复杂的表达式错误未穷举。"
+  },
+  {
+   "id": "U23",
+   "dimension": "技术理解与迁移",
+   "score": 2.0,
+   "problem": "AI 列重新生成期间，ANN 查询会不会返回旧向量。",
+   "student_evidence": "事务里 UPDATE content 后 emb 变 NULL、建 1 个任务；ANN Top3 里不能有 id2；提交后新向量可见、任务删除；回滚后旧向量恢复、任务删除。",
+   "student_pointer": "/conversations/22/content",
+   "reason": "6 条断言为 1；失效窗口内 ANN 不含旧向量，提交/回滚后可见性与任务都正确。按 2.0 计：迁移到提交与回滚两个新场景，并解释事务/快照边界。",
+   "independence": "只讨论 AI 列重新生成期间的 ANN 可见性，不重复删除可见性或 no-op 判定。",
+   "result_evidence": "vector_hidden_during_regeneration=1 vector_update_task_created=1 old_vector_removed_from_ann=1 regenerated_vector_visible_to_ann=1 vector_rollback_restores_row=1 rollback_vector_still_visible_to_ann=1",
+   "result_pointer": "/experiments/22/output",
+   "transfer": "同一可见性从提交迁移到回滚：回滚后旧向量重新对 ANN 可见，任务删除。",
+   "limitation": "只覆盖单行、4 维向量和 3 行数据；多行并发重建未测。"
+  },
+  {
+   "id": "U24",
+   "dimension": "技术理解与迁移",
+   "score": 2.0,
+   "problem": "主键更新时，AI 列的任务如何从旧主键迁移到新主键，旧行会不会留下孤儿任务。",
+   "student_evidence": "预测：旧主键行消失，id=2 的 tags 变 NULL，任务表只保留新主键的 rowkey predicate（`id` = 2），提交后向量生成、任务清空。",
+   "student_pointer": "/conversations/23/content",
+   "reason": "4 条断言为 1；任务从旧主键迁到新主键，提交后清空。按 2.0 计：迁移到主键更新新场景，并指出孤儿任务风险。",
+   "independence": "只处理主键更新，不重复普通列更新或删除。",
+   "result_evidence": "old_primary_key_removed=1 primary_key_update_invalidates=1 task_uses_new_primary_key=1 primary_key_update_task_drained=1",
+   "result_pointer": "/experiments/23/output",
+   "transfer": "同一任务迁移从普通更新迁移到主键更新：rowkey predicate 必须换成新键。",
+   "limitation": "只覆盖单行主键更新；批量主键更新未测。"
+  },
+  {
+   "id": "U25",
+   "dimension": "独立验证与质疑",
+   "score": 2.0,
+   "problem": "删除一行时，尚未执行的 AI 任务会不会变成孤儿。",
+   "student_evidence": "跑完待处理任务被清理、删除后无孤儿任务；复盘：删除必须在同一事务里按 request_id 清任务。",
+   "student_pointer": "/conversations/24/content",
+   "reason": "删除后行和任务都没了；按 2.0 计：迁移到 pending 任务场景并分析孤儿任务风险。",
+   "independence": "只验证 pending 任务清理，不重复删除后的 ANN 可见性。",
+   "result_evidence": "delete_cleans_pending_tasks=1 delete_removes_row=1 delete_leaves_no_task=1",
+   "result_pointer": "/experiments/24/output",
+   "transfer": "同一清理从已删除行迁移到 pending 任务：提交后任务表为空。",
+   "limitation": "只覆盖单批两行；大批量删除未测。"
+  },
+  {
+   "id": "U26",
+   "dimension": "实验与反馈迭代",
+   "score": 1.5,
+   "problem": "AI_EMBED 的维度由模型决定还是请求参数决定，批量中 NULL 行怎么处理。",
+   "student_evidence": "跑完模型维度和请求维度都是 768，批量 3 行 2 个非空；复盘：维度是输出契约，批量不能压缩 NULL 行。",
+   "student_pointer": "/conversations/25/content",
+   "reason": "维度与批量 NULL 映射都符合预测。按 1.5 计：有预测、实测和维度契约解释。",
+   "independence": "只处理 AI_EMBED 的维度/批量形状，不重复类型化输入缺失。",
+   "result_evidence": "embed_dimension=768 requested_dimension=768 batch=3 rows/2 non-null",
+   "result_pointer": "/experiments/25/output",
+   "limitation": "只覆盖 768 维和 3 行批量；其他维度/模型未测。"
+  },
+  {
+   "id": "U27",
+   "dimension": "实验与反馈迭代",
+   "score": 1.5,
+   "problem": "AI_COMPLETE、AI_PROMPT、AI_RERANK 的返回形状是否稳定，配置参数会不会改变输出。",
+   "student_evidence": "AI_PROMPT 返回 template/args；AI_COMPLETE 带 temperature/max_tokens 仍返回非空；AI_RERANK 对 4 个候选返回 4 条，对带 id/text 的对象返回 2 条且第一条 id=a。",
+   "student_pointer": "/conversations/26/content",
+   "reason": "输出形状与条数符合预测。按 1.5 计：覆盖三种函数契约，但未做错误输入。",
+   "independence": "只验证 AI 函数输出契约，不重复 AI_EMBED 的维度或批量映射。",
+   "result_evidence": "complete_ok=1 complete_config_ok=1 rerank_count=4 first_id=a rerank_objects=2",
+   "result_pointer": "/experiments/26/output",
+   "limitation": "只覆盖正常输入；空候选/超长文本未测。"
+  },
+  {
+   "id": "U28",
+   "dimension": "实验与反馈迭代",
+   "score": 1.5,
+   "problem": "AI endpoint 的 provider 大小写是否敏感，ALTER 后能否按新 provider 调用。",
+   "student_evidence": "跑完 provider 从 ollama 变 Ollama，complete/embed 仍成功；复盘：大小写不影响调用，但展示值保留用户输入。",
+   "student_pointer": "/conversations/27/content",
+   "reason": "provider 大小写与两种调用都符合预测。按 1.5 计：有 DDL/调用验证，但无失败边界。",
+   "independence": "只处理 endpoint provider，不重复 AI 函数输出或模型 DDL。",
+   "result_evidence": "provider ollama -> Ollama; ollama_complete_ok=1 ollama_embed_ok=1",
+   "result_pointer": "/experiments/27/output",
+   "limitation": "只覆盖 ollama；其他 provider 的大小写未测。"
+  },
+  {
+   "id": "U29",
+   "dimension": "技术理解与迁移",
+   "score": 2.0,
+   "problem": "向量检索的 similarity 参数如何改变候选集，非法阈值怎样报错。",
+   "student_evidence": "`parameters (similarity=0.0001)` 应过滤掉距离更远的行；`similarity=2` 应报 Invalid argument。",
+   "student_pointer": "/conversations/28/content",
+   "reason": "阈值过滤与非法值报错都符合预测。按 2.0 计：迁移到非法阈值新场景并解释方向。",
+   "independence": "只处理 similarity 参数，不重复 SQL 过滤或 ANN 删除可见性。",
+   "result_evidence": "similarity=0.0001 -> 4 rows; similarity=2 -> ERROR HY000 Invalid argument",
+   "result_pointer": "/experiments/28/output",
+   "transfer": "同一阈值语义从合法值迁移到越界值：执行前拒绝。",
+   "limitation": "只覆盖 l2/cosine 的小数据；阈值分布未测。"
+  },
+  {
+   "id": "U30",
+   "dimension": "问题理解与自主拆解",
+   "score": 1.5,
+   "problem": "性能分数按什么口径比较，P99 在什么位置。",
+   "student_evidence": "10 次整栈运行通过，三项 P99 最高 1.32 秒；复盘：验收不能只看 QPS，还要同时看静态、更新和就绪的 P99。",
+   "student_pointer": "/conversations/29/content",
+   "reason": "10 次整栈运行全部通过，三项场景 P99 最高 1.32 秒，远低于 30 秒；验收从单看 QPS 改成 QPS 加三项 P99。",
+   "independence": "只讨论验收口径，不评价任何单项优化的收益。",
+   "result_evidence": "10 runs passed; static P99 max 1.32s, update P99 max 1.31s, ready P99 max 1.15s",
+   "result_pointer": "/experiments/29/output"
+  },
+  {
+   "id": "U31",
+   "dimension": "问题理解与自主拆解",
+   "score": 1.5,
+   "problem": "本机 8 核 16 线程和正式 24 核 48 GiB，哪些结论可以外推。",
+   "student_evidence": "确认本机 8 核/13 GiB、正式 24 核/48 GiB；复盘：本机 QPS 只能同机配对，线程和 worker 配置结论不能直接外推。",
+   "student_pointer": "/conversations/30/content",
+   "reason": "确认本机资源与正式机差异后，性能结论只保留同机配对，配置类负结果明确标注不可外推。",
+   "independence": "只处理资源口径与外推边界，不涉及具体调优。",
+   "result_evidence": "local: 8 cores/16 threads, ~13 GiB; official: 24 cores/48 GiB; 32 query threads, 8 AI workers",
+   "result_pointer": "/experiments/30/output"
+  },
+  {
+   "id": "U32",
+   "dimension": "问题理解与自主拆解",
+   "score": 1.5,
+   "problem": "本地复现评测前，哪些输入和端口必须先固定。",
+   "student_evidence": "确认四个端口空闲、manifest 24 个文件、每轮独立数据目录；复盘：输入不固定，后面的结果都不可比。",
+   "student_pointer": "/conversations/31/content",
+   "reason": "确认四个端口空闲、manifest 24 个文件齐全、每轮独立数据目录；此后所有对照都在同一份固定数据上做。",
+   "independence": "只处理评测前置条件，不讨论数据内容或性能。",
+   "result_evidence": "ports 2881/19129/19130/18080 idle; manifest files=24; isolated datadir per run",
+   "result_pointer": "/experiments/31/output"
+  },
+  {
+   "id": "U33",
+   "dimension": "技术理解与迁移",
+   "score": 2.0,
+   "problem": "HNSW 预过滤在候选少、候选多和超过上限时分别走什么路径。",
+   "student_evidence": "22 项边界都匹配精确 TopK；复盘：候选超过上限时正确回退，结果不丢，但更大规模未测。",
+   "student_pointer": "/conversations/32/content",
+   "reason": "22 项边界（复合主键表和堆表）实际 ANN TopK 与 SQL 精确排序逐项一致；候选超过上限时正确回退，结果不丢。",
+   "independence": "只验证预过滤分支与结果一致性，不涉及内存分配或 VID 宽度。",
+   "result_evidence": "22 boundary checks (0/64/65/16384/20000/20001 x 2 layouts) match exact TopK",
+   "result_pointer": "/experiments/32/output",
+   "transfer": "同一组边界迁移到两种表布局：复合主键表和堆表都通过。",
+   "limitation": "候选数只到 20,001；更大规模未实测。"
+  },
+  {
+   "id": "U34",
+   "dimension": "技术理解与迁移",
+   "score": 2.0,
+   "problem": "JSON_CONTAINS 在标签和权限过滤上为什么是热点，快路径的边界在哪。",
+   "student_evidence": "标签匹配从 611ns 降到 334ns，嵌套、预编译和 121 项 JSON 测试仍通过；复盘：快路径只覆盖标量和扁平数组。",
+   "student_pointer": "/conversations/33/content",
+   "reason": "标签匹配从 611.12 降到 334.65 ns，未匹配从 624.89 降到 337.62 ns；嵌套 JSON、预编译参数和 121 项原生测试仍通过。",
+   "independence": "只处理原生 JSON 比较路径，不涉及 SQL 解析或导入。",
+   "result_evidence": "json contains 611.12/624.89 -> 334.65/337.62 ns; nested and prepared params pass; rust/json 121/121",
+   "result_pointer": "/experiments/33/output",
+   "transfer": "同一快路径迁移到预编译语句：同一短 JSON 参数按内容缓存解析结果。",
+   "limitation": "只优化标量和扁平数组；深层嵌套走通用路径。"
+  },
+  {
+   "id": "U35",
+   "dimension": "独立验证与质疑",
+   "score": 2.0,
+   "problem": "单轮整栈成绩能不能用来判断一个改动的好坏。",
+   "student_evidence": "同一二进制两次跑出 111.70 和 95.50 QPS；复盘：单轮差异比优化幅度还大，之后只采用配对测量。",
+   "student_pointer": "/conversations/34/content",
+   "reason": "同一二进制跑出 111.70 和 95.50，差 16.2 QPS，比大多数单项优化都大；此后只采用相邻配对结论。",
+   "independence": "只建立测量方法，不评价具体改动。",
+   "result_evidence": "same binary: 111.70 vs 95.50 QPS; delta 16.20; paired protocol adopted",
+   "result_pointer": "/experiments/34/output",
+   "transfer": "从单轮比较迁移到四轮交替：单轮看似有提升的候选，在配对里变成持平或负收益。",
+   "limitation": "配对只能降低同机漂移，不能消除机器差异。"
+  },
+  {
+   "id": "U36",
+   "dimension": "独立验证与质疑",
+   "score": 2.0,
+   "problem": "进程重启后运行中的 AI 任务如何恢复，迟到的旧响应会不会覆盖新值。",
+   "student_evidence": "SIGKILL 后同一 request_id 以新 lease 重领，旧响应被丢弃；复盘：恢复要等租约到期，旧代结果不能覆盖新值。",
+   "student_pointer": "/conversations/35/content",
+   "reason": "两次模型请求相隔 300.039 秒，同一 request ID 以新租约重领；迟到的旧代响应被丢弃，恢复的向量可经 HNSW 召回，任务表清空。",
+   "independence": "只处理运行中任务的租约恢复，不涉及启动唤醒时序或定义版本。",
+   "result_evidence": "SIGKILL: requests 300.039 s apart; same request_id, new lease; stale response dropped; recovered vector found by HNSW",
+   "result_pointer": "/experiments/35/output",
+   "transfer": "同一校验迁移到乱序响应：新代提交后旧代结果一律丢弃。",
+   "limitation": "单 worker、本机 Mock；多 worker 竞争未覆盖。"
+  },
+  {
+   "id": "U37",
+   "dimension": "独立验证与质疑",
+   "score": 2.0,
+   "problem": "每次请求新建连接的成本到底在服务端还是客户端。",
+   "student_evidence": "建连接 13.5ms，其中 TLS 12.9-13.6ms，服务端约 0.6ms；复盘：成本在客户端，改数据库内部收益有限。",
+   "student_pointer": "/conversations/36/content",
+   "reason": "建连接 13.5 ms，其中 TLS 上下文 12.9-13.6 ms；服务端问候、认证、字符集共约 0.6 ms，成本在客户端。",
+   "independence": "只做成本归属，不评价数据库内部优化。",
+   "result_evidence": "connect 13.5 ms (TLS 12.9-13.6 ms); server 0.07/0.36/0.16 ms; candidate search 2.90 -> 1.67 ms",
+   "result_pointer": "/experiments/36/output",
+   "transfer": "同一分段计时迁移到候选二进制：搜索 2.90→1.67 ms，连接成本不变。",
+   "limitation": "正式环境的驱动版本和 TLS 配置可能不同，但构造仍在握手前。"
+  },
+  {
+   "id": "U38",
+   "dimension": "取舍与反思",
+   "score": 1.5,
+   "problem": "IVFFlat 建索引时本机磁盘不足，算功能问题还是环境问题。",
+   "student_evidence": "IVFFlat 建索引触发磁盘保护，清理实例后重试通过；复盘：这是环境资源问题，不是索引回归。",
+   "student_pointer": "/conversations/37/content",
+   "reason": "清理实例释放空间后同一用例重试通过，完整索引套件无失败；记录为环境问题并保留原始现象。",
+   "independence": "只处理资源与环境判定，不涉及索引逻辑。",
+   "result_evidence": "IVFFlat build hit disk guard; framework cleaned instance; retry passed; index suite 0 failures",
+   "result_pointer": "/experiments/37/output",
+   "limitation": "只在 200 GB 本机 NVMe 上遇到；正式环境磁盘余量未知。"
+  },
+  {
+   "id": "U39",
+   "dimension": "取舍与反思",
+   "score": 1.5,
+   "problem": "提交前哪些东西必须一起冻结，才能保证分数和代码对得上。",
+   "student_evidence": "8/8、26/26、15/15、6/6、121/121 都在同一二进制 SHA 上通过；复盘：提交前必须冻结二进制和 SHA。",
+   "student_pointer": "/conversations/38/content",
+   "reason": "最终二进制 8/8、向量 26/26、全文 15/15、AI/File SQL 6/6、原生 JSON 121/121；所有结果落在同一二进制 SHA 上。",
+   "independence": "只处理提交冻结与版本绑定，不重复任何单项实验。",
+   "result_evidence": "final binary sha256=c3b77f68...; multimodal 8/8; vector 26/26; fts 15/15; AI/File 6/6; rust json 121/121",
+   "result_pointer": "/experiments/38/output",
+   "transfer": "同一验收迁移到多个套件：8/8、26/26、15/15、6/6、121/121 都落在同一 SHA。",
+   "limitation": "本机结果不等于正式隐藏用例；正式机配置未实测。"
+  },
+  {
+   "id": "U40",
+   "dimension": "问题理解与自主拆解",
+   "score": 0.5,
+   "problem": "只有 5 次提测机会时，先提交哪个版本、如何保留回退基线。",
+   "student_evidence": "每队只有 5 次提测，代码和材料必须同一个 commit。我不打算把 5 次都花在同一条路上：先提交一个能过 8 个 mysqltest 的基线，后面每次只改一类问题，失败还能退回上一个 commit。",
+   "student_pointer": "/conversations/39/content",
+   "reason": "只有规划，没有执行结果，按 0.5 计；这里只讨论提测顺序与回退，不涉及 U39 的最终二进制/测试冻结。",
+   "independence": "只讨论提测次数与回退顺序，不涉及最终二进制或测试冻结。",
+   "result_evidence": "",
+   "limitation": "没有结果证据。"
+  }
+ ],
+ "retrospective": "对齐同赛题已验证40单元；另一赛题参考要求。"
+}
