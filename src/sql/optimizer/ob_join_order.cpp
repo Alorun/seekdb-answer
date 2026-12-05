@@ -8789,6 +8789,130 @@ int ObJoinOrder::generate_normal_base_table_paths()
   return ret;
 }
 
+static int constrain_exact_vector_scan(ObOptimizerContext &ctx, AccessPath &path,
+                                       ObRawExpr *limit)
+{
+  int ret = OB_SUCCESS;
+  const ObQueryRangeProvider *range_provider = path.get_query_range_provider();
+  const ParamStore *params = ctx.get_params();
+  ObSEArray<ObRawExpr *, 4> bounds;
+  ObPCConstParamInfo constraint;
+  if (OB_ISNULL(range_provider) || OB_ISNULL(params)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (!path.is_get_ && OB_FAIL(ObRawExprUtils::extract_params(range_provider->get_range_exprs(), bounds))) {
+  } else if (OB_FAIL(ObRawExprUtils::extract_params(limit, bounds))) {
+  }
+  // A different range can contain many more rows even if both statements
+  // have the same parameterized SQL. Also keep LIMIT 0 on its original path,
+  // where a zero limit can skip query vector validation.
+  for (int64_t i = 0; OB_SUCC(ret) && i < bounds.count(); ++i) {
+    if (OB_ISNULL(bounds.at(i)) || bounds.at(i)->get_expr_type() != T_QUESTIONMARK) {
+      ret = OB_ERR_UNEXPECTED;
+    } else {
+      const int64_t idx = static_cast<const ObConstRawExpr *>(bounds.at(i))->get_value().get_unknown();
+      if (OB_UNLIKELY(idx < 0 || idx >= params->count())) {
+        ret = OB_ERR_UNEXPECTED;
+      } else if (OB_FAIL(constraint.const_idx_.push_back(idx))) {
+      } else if (OB_FAIL(constraint.const_params_.push_back(params->at(idx)))) {
+      }
+    }
+  }
+  if (OB_SUCC(ret) && !constraint.const_idx_.empty()) {
+    ret = path.const_param_constraints_.push_back(constraint);
+  }
+  return ret;
+}
+
+static int try_exact_vector_range_scan(ObLogPlan &plan, AccessPath &path)
+{
+  int ret = OB_SUCCESS;
+  const ObDMLStmt &stmt = *plan.get_stmt();
+  const ObVecIdxExtraInfo &vec = path.vec_idx_info_.vec_extra_info_;
+  const ObVectorIndexParam &index = vec.vector_index_param_;
+  const ObQueryRangeProvider *range_provider = path.get_query_range_provider();
+  const double range_rows = path.get_logical_query_range_row_count();
+  // Cap both the MVCC records traversed and the amount of vector data scored.
+  constexpr int64_t MAX_PHYSICAL_ROWS = 4096;
+  constexpr int64_t MAX_VECTOR_BYTES = 128 * 1024;
+  if (path.vec_idx_info_.has_vec_index()
+      && path.get_ref_table_id() == path.get_index_table_id()
+      && path.domain_idx_info_.domain_idx_type_ == DomainIndexType::VEC_INDEX
+      && vec.adaptive_try_path_ == ObVecIdxAdaTryPath::VEC_INDEX_PRE_FILTER
+      && vec.can_extract_range_
+      && nullptr != range_provider
+      && !range_provider->has_exec_param()
+      && !vec.is_hybrid_index()
+      && index.type_ == ObVectorIndexAlgorithmType::VIAT_HNSW
+      && range_rows > 0
+      && path.get_phy_query_range_row_count() <= MAX_PHYSICAL_ROWS
+      && path.get_cost_table_scan_info().sample_info_.is_no_sample()
+      && stmt.is_select_stmt()
+      && stmt.get_table_size() == 1
+      && nullptr != stmt.get_limit_expr()
+      && stmt.get_limit_expr()->is_static_const_expr()
+      && nullptr == stmt.get_offset_expr()
+      && stmt.get_order_item_size() == 1
+      && is_ascending_direction(stmt.get_order_item(0).order_type_)
+      && stmt.get_subquery_exprs().empty()
+      && stmt.get_match_exprs().empty()
+      && !stmt.get_vector_index_query_param().is_valid()
+      && nullptr == plan.get_log_plan_hint().get_index_hint(path.get_table_id())) {
+    ObRawExpr *distance = stmt.get_first_vector_expr();
+    if (nullptr != distance && distance->get_param_count() == 2
+        && ((distance->get_expr_type() == T_FUN_SYS_COSINE_DISTANCE && index.dist_algorithm_ == VIDA_COS)
+            || (distance->get_expr_type() == T_FUN_SYS_L2_DISTANCE && index.dist_algorithm_ == VIDA_L2))
+        && ((distance->get_param_expr(0)->is_column_ref_expr() && distance->get_param_expr(1)->is_static_const_expr())
+            || (distance->get_param_expr(1)->is_column_ref_expr() && distance->get_param_expr(0)->is_static_const_expr()))) {
+      const int64_t column_idx = distance->get_param_expr(0)->is_column_ref_expr() ? 0 : 1;
+      const auto *column = static_cast<const ObColumnRefRawExpr *>(distance->get_param_expr(column_idx));
+      const ObColumnSchemaV2 *column_schema = nullptr;
+      int64_t dimension = 0;
+      int64_t limit_count = 0;
+      bool null_limit = false;
+      ObOptimizerContext &ctx = plan.get_optimizer_context();
+      if (OB_FAIL(ObTransformUtils::get_limit_value(stmt.get_limit_expr(), ctx.get_params(),
+                     ctx.get_exec_ctx(), &ctx.get_allocator(), limit_count, null_limit))) {
+      } else if (null_limit || limit_count <= 0) {
+      } else if (OB_FAIL(ctx.get_sql_schema_guard()->get_column_schema(
+              path.get_ref_table_id(), column->get_column_id(), column_schema))) {
+      } else if (OB_ISNULL(column_schema)) {
+        ret = OB_ERR_UNEXPECTED;
+      } else if (OB_FAIL(ObVectorIndexUtil::get_vector_dim_from_extend_type_info(
+                     column_schema->get_extended_type_info(), dimension))) {
+      } else if (dimension > 0 && range_rows * dimension * sizeof(float) <= MAX_VECTOR_BYTES) {
+        // Preserve the index's exclusion of NULL vectors and undefined
+        // distances, such as cosine distance from a zero vector.
+        ObRawExpr *distance_filter = nullptr;
+        // The constant filter validates the query vector before the scan,
+        // including when the selected primary-key range contains no rows.
+        ObSysFunRawExpr *dimension_check = nullptr;
+        ObConstRawExpr *expected_dimension = nullptr;
+        ObRawExprFactory &factory = ctx.get_expr_factory();
+        if (OB_FAIL(constrain_exact_vector_scan(ctx, path, stmt.get_limit_expr()))) {
+        } else if (OB_FAIL(distance->clear_flag(IS_CUT_CALC_EXPR))) {
+        } else if (OB_FAIL(ObRawExprUtils::build_is_not_null_expr(factory, distance, true, distance_filter))) {
+        } else if (OB_FAIL(distance_filter->formalize(ctx.get_session_info()))) {
+        } else if (OB_FAIL(distance_filter->pull_relation_id())) {
+        } else if (OB_FAIL(factory.create_raw_expr(T_FUN_SYS_VECTOR_DIMS, dimension_check))) {
+        } else if (OB_FAIL(ObRawExprUtils::build_const_int_expr(factory, ObIntType, dimension, expected_dimension))) {
+        } else if (OB_FAIL(dimension_check->set_param_exprs(
+                       distance->get_param_expr(1 - column_idx), expected_dimension))) {
+        } else if (OB_FALSE_IT(dimension_check->set_func_name(ObString::make_string(N_VECTOR_DIMS)))) {
+        } else if (OB_FAIL(dimension_check->add_flag(IS_INNER_ADDED_EXPR))) {
+        } else if (OB_FAIL(dimension_check->formalize(ctx.get_session_info()))) {
+        } else if (OB_FAIL(path.filter_.push_back(dimension_check))) {
+        } else if (OB_FAIL(path.filter_.push_back(distance_filter))) {
+        } else {
+          path.vec_idx_info_.reset();
+          path.domain_idx_info_.set_domain_idx_type(DomainIndexType::NON_DOMAIN_INDEX);
+          OPT_TRACE("prefer exact vector range scan", range_rows, dimension);
+        }
+      }
+    }
+  }
+  return ret;
+}
+
 int ObJoinOrder::generate_base_table_paths(PathHelper &helper)
 {
   int ret = OB_SUCCESS;
@@ -8804,6 +8928,8 @@ int ObJoinOrder::generate_base_table_paths(PathHelper &helper)
                                          access_paths,
                                          index_info_cache))) {
   } else if (OB_FAIL(estimate_size_for_base_table(helper, access_paths))) {
+  } else if (!helper.is_inner_path_ && access_paths.count() == 1
+             && OB_FAIL(try_exact_vector_range_scan(*get_plan(), *access_paths.at(0)))) {
   } else if (OB_FAIL(pruning_unstable_access_path(table_id,
                                                   ref_table_id,
                                                   helper,

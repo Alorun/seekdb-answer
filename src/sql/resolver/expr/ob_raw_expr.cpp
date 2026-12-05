@@ -4038,7 +4038,8 @@ int ObSysFunRawExpr::check_param_num_internal(int32_t param_num, int32_t param_c
       break;
     }
     case ObExprOperator::ONE_OR_TWO: {
-      if (param_count != 1 && param_count != 2) {
+      if ((param_count != 1 && param_count != 2)
+          || (T_FUN_SYS_VECTOR_DIMS == type && param_count == 2 && !has_flag(IS_INNER_ADDED_EXPR))) {
         ret = OB_ERR_PARAM_SIZE;
       }
       break;

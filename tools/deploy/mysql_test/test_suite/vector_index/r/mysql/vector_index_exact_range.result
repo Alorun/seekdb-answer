@@ -1,0 +1,23 @@
+SELECT id, COSINE_DISTANCE(v,'[1,0,0,0]') AS distance
+FROM items WHERE tenant=1 ORDER BY distance APPROXIMATE LIMIT 10;
+id	distance
+2	0
+5	1
+3	2
+SELECT id FROM items WHERE tenant=1
+ORDER BY COSINE_DISTANCE(v,'[0,0,0,0]') APPROXIMATE LIMIT 10;
+id
+SELECT id FROM items WHERE tenant=99
+ORDER BY COSINE_DISTANCE(v,'[1,0,0]') APPROXIMATE LIMIT 10;
+ERROR 22000: inconsistent dimension: expected 4 got 3
+SELECT id FROM items WHERE tenant=99
+ORDER BY COSINE_DISTANCE(v,NULL) APPROXIMATE LIMIT 10;
+ERROR 42000: Null value
+SELECT id FROM items WHERE tenant=99
+ORDER BY COSINE_DISTANCE(v,'invalid') APPROXIMATE LIMIT 0;
+id
+CREATE TABLE invalid_arity (id INT, d INT AS (VECTOR_DIMS('[1,0,0,0]',4)));
+ERROR 42000: Incorrect parameter count in the call to native function 'VECTOR_DIMS'
+SELECT VECTOR_DIMS('[1,0,0,0]'), VECTOR_DIMS(NULL);
+VECTOR_DIMS('[1,0,0,0]')	VECTOR_DIMS(NULL)
+4	NULL

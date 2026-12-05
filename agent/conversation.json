@@ -38,6 +38,21 @@
       "id": "P07",
       "source": "用户原始消息",
       "content": "代码完成后先不要提交到远端"
+    },
+    {
+      "id": "P08",
+      "source": "用户原始消息",
+      "content": "你具体的项目文档是记录在哪个目录下的"
+    },
+    {
+      "id": "P09",
+      "source": "用户原始消息",
+      "content": "你有将官方测评机的配置写进文档中吗，没有的话添加备注一下"
+    },
+    {
+      "id": "P10",
+      "source": "用户原始消息",
+      "content": "继续进行优化，数据库大一点也没事，我希望你有突破性的提升策略，使当前性能继续进行大幅度提升，慢慢来细致一点，也可参考github上有没有什么比你现在更好的方案寻求一些新的思路也行，最后最关键的一定要通过本地的所有测评"
     }
   ],
   "referenced_inputs": [
@@ -484,6 +499,150 @@
       "prompt_ref": "P07",
       "timestamp": "2026-12-05T02:27:01.001Z",
       "content": "崩溃恢复验证通过。运行中的任务在 300 秒租约自然到期后以新租约重新领取，向量可从 HNSW 查到，迟到的旧响应也没有覆盖新数据。我会把证据和代码整理进同一个本地提交。",
+      "note": "主 Agent 可见回复"
+    },
+    {
+      "id": "C053",
+      "role": "assistant",
+      "prompt_ref": "P07",
+      "timestamp": "2026-12-05T02:28:01.780Z",
+      "content": "优化已完成，指定的本地测评全部通过。代码、项目文档和真实对话已保存在本地提交 `db4d38d43fca0914df3fa69680c1542f57d19697`，未推送到远端。\n\n- **全文检索**按批次构造倒排索引点查行键。交替对照中，联合查询中位耗时下降约 **4.6%**，128 条固定查询的完整结果一致。\n- **AI 更新**将八列任务组的定义锁查询从 **8 条合为 1 条**，并保留逐列版本与租约校验。整组可见性和实际崩溃后的 300 秒租约恢复均通过验证。\n- **整栈性能**两次总吞吐为 **101.75 和 95.50 QPS**，基线为 **111.70 和 95.50 QPS**。四次均通过性能门槛，整栈吞吐尚未显示稳定提升。\n\n官方功能测试 **8/8**、补充回归 **23/23**、HNSW 边界检查 **22/22**、Rust JSON 测试 **121/121** 均通过。新版本两次性能测试的最差分桶 Recall@10 和 nDCG@10 均为 **1.00**，5,777 次可见性审计零违规。\n\n已纳入官方 **24 核、48 GB、ext4 NVMe 云盘、180 MB/s** 的环境信息。本地公开负载的采样写峰值约为 **0.15 MB/s**，官方云盘的随机 I/O 和提交延迟仍需实测。\n\n[项目文档](/home/aln/桌面/seekdb-answer/docs/competition-final.md) · [真实对话记录](/home/aln/桌面/seekdb-answer/agent/conversation.json)",
+      "note": "主 Agent 可见回复"
+    },
+    {
+      "id": "C054",
+      "role": "user",
+      "prompt_ref": "P08",
+      "timestamp": "2026-12-05T02:29:20.844Z",
+      "content": "你具体的项目文档是记录在哪个目录下的",
+      "note": "用户原始消息"
+    },
+    {
+      "id": "C055",
+      "role": "assistant",
+      "prompt_ref": "P08",
+      "timestamp": "2026-12-05T02:29:27.656Z",
+      "content": "项目文档在仓库根目录下的 `docs/` 目录，文件名是 `competition-final.md`。\n\n[打开项目文档](/home/aln/桌面/seekdb-answer/docs/competition-final.md)\n\n完整路径为 `/home/aln/桌面/seekdb-answer/docs/competition-final.md`。",
+      "note": "主 Agent 可见回复"
+    },
+    {
+      "id": "C056",
+      "role": "user",
+      "prompt_ref": "P09",
+      "timestamp": "2026-12-05T02:30:38.367Z",
+      "content": "你有将官方测评机的配置写进文档中吗，没有的话添加备注一下",
+      "note": "用户原始消息"
+    },
+    {
+      "id": "C057",
+      "role": "assistant",
+      "prompt_ref": "P09",
+      "timestamp": "2026-12-05T02:30:44.340Z",
+      "content": "我核对一下项目文档里记录的官方测评机配置。",
+      "note": "主 Agent 可见回复"
+    },
+    {
+      "id": "C058",
+      "role": "assistant",
+      "prompt_ref": "P09",
+      "timestamp": "2026-12-05T02:30:54.593Z",
+      "content": "已写入项目文档的「存储环境与用量」一节，记录了官方测评机的 **24 核、48 GiB 内存、200 GB 阿里云 NVMe 云盘、ext4 文件系统**，以及报告带宽 **180 MB/s**。本地实测数据也标明了采样环境。\n\n[查看配置备注](/home/aln/桌面/seekdb-answer/docs/competition-final.md:163)",
+      "note": "主 Agent 可见回复"
+    },
+    {
+      "id": "C059",
+      "role": "user",
+      "prompt_ref": "P10",
+      "timestamp": "2026-12-05T02:33:34.445Z",
+      "content": "继续进行优化，数据库大一点也没事，我希望你有突破性的提升策略，使当前性能继续进行大幅度提升，慢慢来细致一点，也可参考github上有没有什么比你现在更好的方案寻求一些新的思路也行，最后最关键的一定要通过本地的所有测评",
+      "note": "用户原始消息"
+    },
+    {
+      "id": "C060",
+      "role": "assistant",
+      "prompt_ref": "P10",
+      "timestamp": "2026-12-05T02:33:42.110Z",
+      "content": "我会以当前已过测评的提交为基线，先测候选过滤、向量召回、全文取分和结果融合各自的开销，再结合 GitHub 上的开源实现挑选改动。每个方案先核对完整查询结果和事务可见性，最后用同一份候选二进制跑完本地功能与性能测评。",
+      "note": "主 Agent 可见回复"
+    },
+    {
+      "id": "C061",
+      "role": "assistant",
+      "prompt_ref": "P10",
+      "timestamp": "2026-12-05T02:37:17.473Z",
+      "content": "第一组对照找到了更大的收益点。对同一份固定数据和同一批过滤条件，诊断用的精确扫描让单向量查询中位耗时从 2.20 ms 降到 1.20 ms，联合查询从 7.99 ms 降到 4.12 ms，返回结果一致。接下来验证优化器能否按扫描成本选择这条路径，同时让大范围查询继续使用向量索引。",
+      "note": "主 Agent 可见回复"
+    },
+    {
+      "id": "C062",
+      "role": "assistant",
+      "prompt_ref": "P10",
+      "timestamp": "2026-12-05T03:00:39.764Z",
+      "content": "候选计划已经能在小范围查询中使用主键范围扫描和 TopN。6,500 行范围、无过滤查询和显式指定索引的查询仍走向量索引。边界测试还发现，原索引即使遇到空范围也会校验查询向量，我正在补齐这一步，并对照 NULL、零向量和错误维度的行为。",
+      "note": "主 Agent 可见回复"
+    },
+    {
+      "id": "C063",
+      "role": "assistant",
+      "prompt_ref": "P10",
+      "timestamp": "2026-12-05T03:05:23.969Z",
+      "content": "数据库内的交替复测确认了收益。单向量查询中位耗时约降 47%，联合查询约降 51%，四次运行的 128 个完整结果哈希一致。我会再检查计划缓存复用时，小范围查询生成的计划是否会影响大范围查询，然后跑整栈测评。",
+      "note": "主 Agent 可见回复"
+    },
+    {
+      "id": "C064",
+      "role": "assistant",
+      "prompt_ref": "P10",
+      "timestamp": "2026-12-05T03:17:14.720Z",
+      "content": "新版本首轮已通过官方 8 项功能测试，以及静态和持续更新性能门槛。整栈成绩是 92.55 QPS，同轮基线是 105.05 QPS，目前单连接的收益还没有反映到整栈成绩里。我会补做多连接 SQL 对照，并继续用官方驱动复测。",
+      "note": "主 Agent 可见回复"
+    },
+    {
+      "id": "C065",
+      "role": "assistant",
+      "prompt_ref": "P10",
+      "timestamp": "2026-12-05T03:24:35.431Z",
+      "content": "第二轮官方性能复测也通过了，得分 97.75 QPS。两次新版本的最差分桶 Recall@10 和 nDCG@10 都是 1.00，合计 5,638 次可见性审计无违规。全文 15 项回归已通过，向量套件正在跑重建、稀疏向量和距离函数用例。",
+      "note": "主 Agent 可见回复"
+    },
+    {
+      "id": "C066",
+      "role": "assistant",
+      "prompt_ref": "P10",
+      "timestamp": "2026-12-05T03:29:37.976Z",
+      "content": "向量和全文两套回归共 40 项已通过，SIGKILL 恢复也通过了。IVF 建索引用例曾遇到本机磁盘空间不足，测试框架清理实例后自动重试成功。现在剩下多连接性能对照和基线复跑。",
+      "note": "主 Agent 可见回复"
+    },
+    {
+      "id": "C067",
+      "role": "assistant",
+      "prompt_ref": "P10",
+      "timestamp": "2026-12-05T03:30:44.957Z",
+      "content": "8 连接交替回放确认了数据库端的吞吐提升。从平均 896 提升到 1,378 查询/秒，增幅约 54%，四次回放的可见性检查均通过。官方驱动的第二次基线复跑还在进行，我会把数据库端收益和整栈实测分别记录。",
+      "note": "主 Agent 可见回复"
+    },
+    {
+      "id": "C068",
+      "role": "assistant",
+      "prompt_ref": "P10",
+      "timestamp": "2026-12-05T03:38:07.055Z",
+      "content": "把 HTTP 和新建 SQL 连接也纳入交替对照后，静态回放吞吐只提升约 3.3%。官方驱动下，候选三次都通过门槛，分数仍低于这轮的两次基线。我会把这版作为已验收的本地性能候选，明确记录这个取舍。",
+      "note": "主 Agent 可见回复"
+    },
+    {
+      "id": "C069",
+      "role": "assistant",
+      "prompt_ref": "P10",
+      "timestamp": "2026-12-05T03:43:00.075Z",
+      "content": "把边界检查固化成 mysqltest 后，又发现一处计划缓存场景。`LIMIT 0` 重用正数 LIMIT 的计划时，候选会提前校验本应跳过的向量输入。我已修正计划选择和缓存约束，会用最终二进制重跑官方测评。",
+      "note": "主 Agent 可见回复"
+    },
+    {
+      "id": "C070",
+      "role": "assistant",
+      "prompt_ref": "P10",
+      "timestamp": "2026-12-05T03:47:41.781Z",
+      "content": "修正后的二进制通过了新增边界用例、官方 8 项功能测试，以及静态和持续更新两种性能场景，总吞吐为 103.05 QPS。现在用这份最终二进制复核原生吞吐和相关回归，确保最终报告对应实际留下的版本。",
       "note": "主 Agent 可见回复"
     }
   ],
@@ -938,6 +1097,96 @@
       "context": "实际终止进程并从同一持久化实例重启。保持完整的 300 秒租约。",
       "exit_code": 0,
       "evidence": "/tmp/seekdb-ai-restart-result-dfkx6iil/evidence.jsonl"
+    },
+    {
+      "id": "E24",
+      "name": "原生路线、CTE 内联与精确排序诊断",
+      "command": "python /tmp/seekdb-mm-breakthrough/profile-plans.py",
+      "output": "精确诊断将单向量中位耗时从 2.20 降到 1.20 ms，联合从 7.99 降到 4.12 ms。结果一致。内联提示未改变计划。",
+      "context": "同一数据、相同 SQL 业务条件和固定候选预算。对照了 pgvector 和 Qdrant 的选择性向量查询策略。",
+      "exit_code": 0,
+      "evidence": "/tmp/seekdb-mm-breakthrough/profile-plans.log"
+    },
+    {
+      "id": "E25",
+      "name": "查询向量校验、回退与计划缓存边界",
+      "command": "python /tmp/seekdb-mm-breakthrough/check-candidate.py",
+      "output": "小范围使用主键范围加 TopN，6,500 行范围、无过滤和显式提示使用 ANN。小和大范围各有 2 次执行的独立计划。错误维度、空范围、零向量、NULL、LIMIT 0 和快照均通过。",
+      "context": "包括基线对照，保持现有 VECTOR_DIMS 的公开参数数量。",
+      "exit_code": 0,
+      "evidence": "/tmp/seekdb-mm-breakthrough/candidate-check.log"
+    },
+    {
+      "id": "E26",
+      "name": "精确向量路径单连接交替对照",
+      "command": "python /tmp/seekdb-mm-breakthrough/paired-direct.py",
+      "output": "单向量中位数均值下降 46.6%，联合查询下降 49.5%。四次运行的 128 个完整结果哈希一致。",
+      "context": "同机基线、候选、候选、基线依次重启。每次 1 轮预热和 4 轮实测。",
+      "exit_code": 0,
+      "evidence": "/tmp/seekdb-mm-breakthrough/paired-direct.log"
+    },
+    {
+      "id": "E27",
+      "name": "八连接原生 SQL 快照回放",
+      "command": "python /tmp/seekdb-mm-breakthrough/concurrent-replay.py",
+      "output": "基线与候选平均分别为 896.24 和 1378.10 查询/秒，每次 2,048 条，候选与结果可见性均通过。",
+      "context": "四次交替重启并预热，通过实际事务快照执行同一批 SQL。",
+      "exit_code": 0,
+      "evidence": "/tmp/seekdb-mm-breakthrough/concurrent-replay.log"
+    },
+    {
+      "id": "E28",
+      "name": "官方本地功能和端到端性能复测",
+      "command": "python tools/deploy/mysqltest.py run --suite multimodal_search && python tests/performance/multimodal_search/run_throughput_stack.py",
+      "output": "官方功能 8/8。基线总吞吐 105.05 / 106.55 QPS，候选 92.55 / 97.75 / 100.80 QPS，五次的静态和持续更新均通过。最差分桶召回和 nDCG 为 1.00，候选 8,570 次可见性审计零违规。",
+      "context": "采用未修改的固定数据、驱动、适配器与判定阈值。运行配置和二进制 SHA-256 见项目文档。",
+      "exit_code": 0,
+      "evidence": "/tmp/seekdb-mm-breakthrough/stack-results.json"
+    },
+    {
+      "id": "E29",
+      "name": "官方 HTTP 适配器的静态窗口交替回放",
+      "command": "python /tmp/seekdb-mm-breakthrough/adapter-replay.py",
+      "output": "基线 51.60 / 49.00 QPS，候选 52.40 / 51.50 QPS，均值高约 3.3%。查询与可见性检查无错误。",
+      "context": "同一份准备好的数据库数据，32 客户端，复用原有 HTTP 客户端、适配器和负载窗口。",
+      "exit_code": 0,
+      "evidence": "/tmp/seekdb-mm-breakthrough/adapter-replay.log"
+    },
+    {
+      "id": "E30",
+      "name": "向量、全文、AI 列、File SQL 与原生 Rust 回归",
+      "command": "sh /tmp/seekdb-mm-breakthrough/regressions.sh",
+      "output": "索引套件 40/40，AI 列与 File SQL 6/6，HNSW 边界 22/22，Rust JSON 121/121。一个 IVF 建索引因磁盘空间不足由框架重试，通过。",
+      "context": "同一候选二进制，另外通过 SQL 预编译参数和异步缺失图片检查。",
+      "exit_code": 0,
+      "evidence": "/tmp/seekdb-mm-breakthrough/index-regression.log"
+    },
+    {
+      "id": "E31",
+      "name": "实际 SIGKILL 与租约到期恢复",
+      "command": "sh /tmp/seekdb-mm-breakthrough/recovery.sh",
+      "output": "原任务保留租约，到期后同一请求换租约重新领取，间隔 300.038 秒。迟到的旧代结果被丢弃，恢复数据可从 HNSW 找到，任务表清空。",
+      "context": "真实杀进程并从持久化目录重启，单 worker 与本机 Mock。",
+      "exit_code": 0,
+      "evidence": "/tmp/seekdb-ai-restart-result-eny6tkbf/evidence.jsonl"
+    },
+    {
+      "id": "E32",
+      "name": "LIMIT 0 边界回归与最终二进制",
+      "command": "sh /tmp/seekdb-mm-breakthrough/final-limit-gates.sh && sh /tmp/seekdb-mm-breakthrough/final-limit-followup.sh",
+      "output": "新增 mysqltest 以基线生成期望结果。修正 0 和正数 LIMIT 重用同一计划的问题。最终二进制通过官方功能 8/8、定向 6/6 以及两个性能场景，达到 103.05 QPS。最差召回与 nDCG 为 1.00，可见性审计 2,977 次零违规。",
+      "context": "查询参数校验、空范围、余弦零向量、公开 VECTOR_DIMS 参数个数、绑定复用、REPEATABLE READ 和官方固定数据。",
+      "exit_code": 0,
+      "evidence": "/tmp/mm-stack-u589tice/benchmark/summary.json"
+    },
+    {
+      "id": "E33",
+      "name": "最终二进制的单连接与八连接对照",
+      "command": "python /tmp/seekdb-mm-breakthrough/paired-direct.py && python /tmp/seekdb-mm-breakthrough/concurrent-replay.py",
+      "output": "单向量及联合查询耗时中位数均值分别下降 46.3% 和 50.9%。八连接吞吐由 902.10 提升至 1,403.95 查询/秒，增加 55.6%。四次单连接对照中，128 条查询完整结果哈希一致。",
+      "context": "最终二进制 SHA-256 f17faec69d25426542ffb6b02b4b9c94edc3362a08eaf4ceeceb6b382db15bd9。",
+      "exit_code": 0,
+      "evidence": "/tmp/seekdb-mm-breakthrough/final-limit-paired-direct.log 与 /tmp/seekdb-mm-breakthrough/final-limit-concurrent.log"
     }
   ]
 }

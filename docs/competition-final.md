@@ -165,3 +165,63 @@ chmod +x /tmp/seekdb-mm-local-binary
 用户补充的官方环境为 24 核、48 GiB，ext4 位于 200 GB 阿里云 NVMe 云盘，报告带宽 180 MB/s。本机同样使用 ext4，设备为本地 NVMe。沿用官方适配器在每个负载窗口内记录的进程树 I/O 字节计数。改动版两次运行的各采样间隔内，读带宽最高约 0.009 MB/s，写带宽最高约 0.15 MB/s。
 
 改动版从进程启动到首次完成静态导入、派生和建索引，累计写约 65 MB。从静态准备完成到持续更新准备完成的计数差约为 38 MB，计入其间的静态查询窗口与检查点。本地公开数据的计数反映进程树的读写量。官方数据规模下的持续写入量、随机 I/O 和提交时延仍需在评测环境实测。原始计数在各结果目录的 `static-1` 与 `update-1` 下，`reset.json` 记录准备完成时的累计量，各 `window-*/resources.json` 记录负载窗口内采样值。
+
+## 主键范围内的精确向量 TopN
+
+以上一轮提交 `db4d38d43fca0914df3fa69680c1542f57d19697` 为基线。基线的 HNSW 预过滤先读带权限和业务条件的主键范围，再映射向量 ID、计算距离并回表。范围足够小时，直接读同一快照中的向量并维护 TopN 可以减少中间访问。pgvector 用过滤列索引缩小精确搜索范围，Qdrant 按过滤后的基数选择精确扫描或图搜索。这里沿用 seekdb 的 SQL 范围估算和现有 TopN 算子。[pgvector 过滤策略](https://github.com/pgvector/pgvector#filtering) · [Qdrant 查询规划](https://github.com/qdrant/landing_page/blob/master/qdrant-landing/content/documentation/search/search.md#query-planning)
+
+诊断时用同一条适配器 SQL 对比现有向量计划、CTE 内联提示和显式精确排序。内联提示未改变计划。精确排序在固定数据上保持了全部结果，联合查询中位耗时由 7.99 降至 4.12 ms。这组实验用于定位执行路径，官方测评依然执行原始 SQL。
+
+- 优化器在无显式索引提示、已匹配普通 HNSW 且选择预过滤、只有一个主表访问路径时考虑精确 TopN。适用于升序 L2 或余弦距离、静态查询向量和可估算的主键范围。预算为最多估算 4,096 条物理记录和 128 KiB 向量数据，向量维度从列定义取得。大范围、显式索引提示、特殊查询参数和其他索引类型沿用向量索引访问路径。[优化器实现](../src/sql/optimizer/ob_join_order.cpp)
+- 普通范围扫描遵循事务快照与原有过滤条件。TopN 前排除 NULL 向量和未定义的距离，保留对余弦零向量的预过滤语义。执行时在扫描前检查查询向量类型和维度，空范围也会返回与基线一致的参数错误。对外的 `VECTOR_DIMS` 仍接受一个参数。[向量表达式实现](../src/sql/engine/expr/ob_expr_vector.cpp)
+- 普通范围的精确计划将主键边界和 LIMIT 参数绑定到已有计划缓存约束。交替查询小范围与 6,500 行范围时，两种绑定各命中自己的计划两次。显式索引提示和无过滤查询也验证了向量索引路径。边界对照覆盖 NULL、余弦零向量、L2、错误维度、非法输入、空范围、`LIMIT 0` 及两连接的 REPEATABLE READ 更新可见性。证据在 `/tmp/seekdb-mm-breakthrough/final-limit-check.log` 和 `/tmp/seekdb-mm-breakthrough/edge-final.log`。
+
+同数据、同一主机交替运行基线、候选、候选、基线。每次先预热一轮，再执行四轮 128 条固定 SQL，核对每条查询完整结果的哈希。四次结果吻合。
+
+| 查询类型 | 基线两次中位耗时 | 候选两次中位耗时 | 两次中位数均值降幅 |
+| --- | ---: | ---: | ---: |
+| 单向量 | 2.173 / 2.218 ms | 1.189 / 1.171 ms | 46.3% |
+| 图文联合 | 8.168 / 8.286 ms | 4.081 / 4.006 ms | 50.9% |
+
+最终版四组结果位于 `/tmp/seekdb-mm-breakthrough/final-limit-paired-direct.log`。这一测量直接连接数据库，整栈测评另外包含 HTTP 适配器、连接建立、审计与写入确认。
+
+8 个独立客户端连接各自预热 128 条查询，再执行两遍相同 SQL。每条查询调用适配器原有的读取快照逻辑，核对全部候选的合法性并回滚读事务。每次执行 2,048 条查询，四次按相同顺序交替复跑。
+
+| 8 连接原生 SQL | 基线首测 | 候选首测 | 候选复测 | 基线复测 |
+| --- | ---: | ---: | ---: | ---: |
+| 查询/秒 | 950.66 | 1,383.77 | 1,424.13 | 853.54 |
+| 查询 P99 | 36.10 ms | 32.20 ms | 34.05 ms | 41.59 ms |
+
+最终版两次的平均吞吐由 902.10 提升到 1,403.95 查询/秒，增幅为 55.6%。每次读取均通过可见性检查。原始记录在 `/tmp/seekdb-mm-breakthrough/final-limit-concurrent.log`。
+
+### 本地功能回归
+
+完整补充套件使用 SHA-256 为 `364c1eb21dcd31f6a8bf396f54b9c978a1b4c549ea48d37333aa28dee342075a` 的第一版候选二进制。新增 mysqltest 发现了 `LIMIT 0` 与正数 LIMIT 共用计划时的参数校验差异。最终版限制精确路径使用正数 LIMIT，并把值纳入计划缓存约束。新增用例的期望输出从基线生成，最终版跑正式比较通过。[新增 mysqltest](../tools/deploy/mysql_test/test_suite/vector_index/t/vector_index_exact_range.test)
+
+| 检查 | 结果 | 本机产物 |
+| --- | --- | --- |
+| 官方 `multimodal_search` | 8/8 | `build/mm-mysqltest-breakthrough-results/seekdb_result.json` |
+| `vector_index`、`fts_index` | 25/25、15/15 | `build/mm-breakthrough-index-results/seekdb_result.json` |
+| AI 列、File SQL | 6/6 | `build/mm-breakthrough-ai-results/seekdb_result.json` |
+| HNSW 预过滤边界、预编译 JSON、异步空输入 | 22 项精确 TopK 对照及两项 SQL 探针均通过 | `/tmp/seekdb-mm-breakthrough/hnsw.jsonl` 和 `/tmp/seekdb-mm-breakthrough/extra-probes.log` |
+| 原生 Rust JSON | 121/121 | `build/testlogs/rust/json/test/test.log` |
+| SIGKILL 和租约恢复 | 同一请求在第二次模型调用时换租约，两次调用相隔 300.038 秒，旧代响应被丢弃，HNSW 可召回恢复的向量，任务表清空 | `/tmp/seekdb-ai-restart-result-eny6tkbf/evidence.jsonl` |
+
+`vector_index_ivfflat_scan` 首次建索引时触发本机磁盘空间保护。框架清理该测试实例后自动重试并通过，完整索引套件最终无失败。
+
+### 原版测评驱动的端到端对照
+
+沿用 32 并发的官方负载、固定数据和 SQL 适配器，在同机 ext4 上跑两次基线、三次第一版候选和一次最终版。每次静态和持续更新均通过，6 个质量检查点的最差分桶 Recall@10 和 nDCG@10 均为 1.00，两个更新窗口均提交 10/10 次。两个候选二进制共执行 11,547 次可见性审计，违规和查询错误均为零。
+
+| 二进制 | 静态 QPS | 更新 QPS | 总 QPS | 静态 / 更新查询 P99 | 更新就绪 P99 | 结果文件 |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| 基线首测 | 56.20 | 48.85 | 105.05 | 992 / 1,141 ms | 894 ms | `/tmp/mm-stack-u61fo8jz/benchmark/summary.json` |
+| 基线复测 | 58.75 | 47.80 | 106.55 | 940 / 1,166 ms | 943 ms | `/tmp/mm-stack-haywxqfi/benchmark/summary.json` |
+| 候选首测 | 48.05 | 44.50 | 92.55 | 1,283 / 1,366 ms | 1,105 ms | `/tmp/mm-stack-nofe3smx/benchmark/summary.json` |
+| 候选复测 | 49.80 | 47.95 | 97.75 | 1,166 / 1,131 ms | 1,099 ms | `/tmp/mm-stack-zguyne25/benchmark/summary.json` |
+| 候选释放磁盘空间后复测 | 52.65 | 48.15 | 100.80 | 1,124 / 1,196 ms | 1,129 ms | `/tmp/mm-stack-62xcwxes/benchmark/summary.json` |
+| 最终版 | 55.20 | 47.85 | 103.05 | 1,133 / 1,305 ms | 1,325 ms | `/tmp/mm-stack-u589tice/benchmark/summary.json` |
+
+第一版候选另用官方 HTTP 客户端、适配器和静态负载窗口，在同一份预热数据上交替测量读路径。基线两次为 51.60 和 49.00 QPS，候选为 52.40 和 51.50 QPS，均值差约 3.3%。原始记录在 `/tmp/seekdb-mm-breakthrough/adapter-replay.log`。
+
+最终版二进制 SHA-256 为 `f17faec69d25426542ffb6b02b4b9c94edc3362a08eaf4ceeceb6b382db15bd9`。官方功能 8/8、新增边界用例和 6 项定向回归均已在此二进制上复验。性能驱动含 2,977 次最终版可见性审计，违规为零。最终版留作本地候选，公开场景的最高端到端成绩仍来自基线，官方配置未实测。
