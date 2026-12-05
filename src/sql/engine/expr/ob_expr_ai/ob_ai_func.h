@@ -87,6 +87,12 @@ private:
   DISALLOW_COPY_AND_ASSIGN(ObAIFuncIComplete);
 };
 
+struct AIEmbeddingInput
+{
+  ObString text_;
+  ObString object_binary_;
+};
+
 class ObAIFuncIEmbed : public ObAIFuncBase 
 {
 public:
@@ -97,6 +103,14 @@ public:
                        common::ObArray<ObString> &contents,
                        common::ObIJsonBase *&config,
                        common::ObIJsonBase *&body) = 0;
+  virtual int get_body_for_typed_inputs(ObIAllocator &,
+                                        ObString &,
+                                        const ObString &,
+                                        ObIJsonBase *,
+                                        ObIJsonBase *&)
+  {
+    return OB_NOT_SUPPORTED;
+  }
 private:
   DISALLOW_COPY_AND_ASSIGN(ObAIFuncIEmbed);
 };

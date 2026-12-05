@@ -6,6 +6,9 @@
 *.bat text eol=crlf
 *.cmd text eol=crlf
 
+# The benchmark hashes CSV bytes, including record separators and quoted newlines.
+tests/performance/multimodal_search/data/**/*.csv -text !eol whitespace=cr-at-eol
+
 # All OceanBase code is auto-formatted using clang-format.
 *.c filter=codeformat
 *.cc filter=codeformat

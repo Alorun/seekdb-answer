@@ -17,6 +17,8 @@
 #ifndef OBDEV_SRC_SQL_DAS_ITER_OB_DAS_HNSW_SCAN_ITER_H_
 #define OBDEV_SRC_SQL_DAS_ITER_OB_DAS_HNSW_SCAN_ITER_H_
 
+#include "lib/allocator/ob_allocator.h"
+#include "lib/container/ob_array.h"
 #include "sql/das/iter/ob_das_iter.h"
 #include "sql/das/iter/ob_das_scan_iter.h"
 #include "query/vector/ob_vector_index_service.h"
@@ -352,6 +354,8 @@ protected:
   virtual int inner_get_next_rows(int64_t &count, int64_t capacity) override;
 
 private:
+  using PreFilterVids = ObSEArray<int64_t, 64, ObWrapperAllocator>;
+  static int append_pre_filter_vid(PreFilterVids &vids, int64_t vid);
   int reuse_pre_filter_by_type();
   int build_rowkey_vid_range();
   int init_rel_map(ObPluginVectorIndexAdaptor* adaptor);
@@ -365,10 +369,10 @@ private:
   int process_adaptor_state_brute_force(ObIAllocator &allocator, bool is_vectorized);
   int process_adaptor_state_hnsw(ObIAllocator &allocator, bool is_vectorized);
   int process_adaptor_state_pre_filter(ObVectorQueryAdaptorResultContext *ada_ctx, ObPluginVectorIndexAdaptor* adaptor, bool is_vectorized);
-  int process_adaptor_state_pre_filter_with_idx_filter(ObVectorQueryAdaptorResultContext *ada_ctx, ObPluginVectorIndexAdaptor* adaptor, int64_t *&vids,
-                        int& brute_cnt, bool is_vectorized);
-  int process_adaptor_state_pre_filter_with_rowkey(ObVectorQueryAdaptorResultContext *ada_ctx, ObPluginVectorIndexAdaptor* adaptor, int64_t *&vids,
-                        int& brute_cnt, bool is_vectorized);
+  int process_adaptor_state_pre_filter_with_idx_filter(ObVectorQueryAdaptorResultContext *ada_ctx,
+      ObPluginVectorIndexAdaptor *adaptor, PreFilterVids &vids, bool is_vectorized);
+  int process_adaptor_state_pre_filter_with_rowkey(ObVectorQueryAdaptorResultContext *ada_ctx,
+      ObPluginVectorIndexAdaptor *adaptor, PreFilterVids &vids, bool is_vectorized);
   int process_adaptor_state_pre_filter_brute_force(ObVectorQueryAdaptorResultContext *ada_ctx, ObPluginVectorIndexAdaptor* adaptor,
                                                     int64_t *&brute_vids, int& brute_cnt, bool& need_complete_data, 
                                                     bool check_need_complete_data = true);
@@ -487,15 +491,13 @@ private:
   int prepare_follower_query_cond(ObVectorQueryConditions &query_cond);
   int get_vid_from_idx_filter(ObVectorQueryAdaptorResultContext *ada_ctx,
                               ObPluginVectorIndexAdaptor* adaptor,
-                              int64_t *&vids,
-                              int &brute_cnt,
+                              PreFilterVids &vids,
                               bool is_vectorized,
                               int64_t batch_row_count);
   int get_pk_increment(int64_t &vid);
   int get_pk_increment_from_idx_filter(ObVectorQueryAdaptorResultContext *ada_ctx,
                                        ObPluginVectorIndexAdaptor* adaptor,
-                                       int64_t *&vids,
-                                       int &brute_cnt,
+                                       PreFilterVids &vids,
                                        bool is_vectorized,
                                        int64_t batch_row_count);
   int build_extra_info_range(const ObNewRange &range, const ObNewRange *&const_extra_range);

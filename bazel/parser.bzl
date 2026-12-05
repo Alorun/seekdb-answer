@@ -40,9 +40,8 @@ host_tools_repository = repository_rule(
 )
 
 def _parser_impl(ctx):
-    environment = {"BISON_PKGDATADIR": ctx.file._bison.dirname + "/data"}
-    if ctx.files._m4:
-        environment["M4"] = ctx.files._m4[0].path
+    m4_environment = {"M4": ctx.files._m4[0].path} if ctx.files._m4 else {}
+    bison_environment = dict(m4_environment, BISON_PKGDATADIR = ctx.file._bison.dirname + "/data")
     ctx.actions.run(
         executable = ctx.file._bison,
         inputs = [ctx.file.grammar],
@@ -53,7 +52,7 @@ def _parser_impl(ctx):
             "--output=" + ctx.outputs.parser.path,
             ctx.file.grammar.path,
         ],
-        env = environment,
+        env = bison_environment,
         mnemonic = "Bison",
     )
     lexer = ctx.outputs.lexer
@@ -65,13 +64,14 @@ def _parser_impl(ctx):
     ctx.actions.run(
         executable = ctx.file._python,
         inputs = [ctx.file.lexer_source, ctx.file._codegen],
-        tools = ctx.files._runtime + [ctx.file._flex],
+        tools = ctx.files._runtime + ctx.files._m4 + [ctx.file._flex],
         outputs = [lexer, ctx.outputs.lexer_header],
         arguments = [ctx.file._codegen.path, "flex", ctx.file._flex.path] + ctx.attr.flex_options + [
             "--header-file=" + ctx.outputs.lexer_header.path,
             "--outfile=" + lexer.path,
             ctx.file.lexer_source.path,
         ],
+        env = m4_environment,
         mnemonic = "Flex",
     )
     if ctx.attr.lexer_patch:

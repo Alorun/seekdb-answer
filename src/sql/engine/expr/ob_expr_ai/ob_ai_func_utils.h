@@ -70,6 +70,11 @@ public:
     virtual int parse_output(common::ObIAllocator &allocator,
                              common::ObIJsonBase *http_response,
                              common::ObIJsonBase *&result) override;
+    int get_body_for_typed_inputs(ObIAllocator &allocator,
+                                  ObString &model,
+                                  const ObString &input_array,
+                                  ObIJsonBase *config,
+                                  ObIJsonBase *&body) override;
   private:
     DISALLOW_COPY_AND_ASSIGN(ObOpenAIEmbed);
   };
@@ -368,8 +373,10 @@ public:
    int call_completion_vector(ObArray<ObString> &prompts, ObIJsonBase *&config, ObArray<ObString> &results);
    // dense_embedding
    int call_dense_embedding(ObString &content, ObIJsonBase *&config, ObString &result);
+   int call_dense_embedding(const AIEmbeddingInput &input, ObIJsonBase *&config, ObString &result);
    int call_dense_embedding_vector(ObArray<ObString> &contents, ObIJsonBase *&config, ObArray<ObString> &results);
-   int call_dense_embedding_vector_v2(ObArray<ObString> &contents, ObIJsonBase *&config, ObArray<ObString> &results);
+   int call_dense_embedding_vector_v2(const ObIArray<AIEmbeddingInput> &inputs,
+                                      ObIJsonBase *&config, ObArray<ObString> &results);
    // rerank
    int call_rerank(ObString &query, ObIJsonBase *contents, ObIJsonBase *&results);
  private:

@@ -1048,6 +1048,20 @@ int ObSelectResolver::resolve(const ParseNode &parse_tree)
       }
     }
   }
+  if (OB_SUCC(ret)) {
+    ObSelectIntoItem *into_item = select_stmt->get_select_into();
+    if (OB_NOT_NULL(into_item) && into_item->is_copy_ && into_item->write_header_) {
+      for (int64_t i = 0; OB_SUCC(ret) && i < select_stmt->get_select_item_size(); ++i) {
+        const SelectItem &select_item = select_stmt->get_select_item(i);
+        ObString header_name;
+        if (OB_FAIL(ob_write_string(*allocator_, select_item.alias_name_, header_name))) {
+          LOG_WARN("failed to copy COPY header name", K(ret), K(i));
+        } else if (OB_FAIL(into_item->copy_header_names_.push_back(header_name))) {
+          LOG_WARN("failed to append COPY header name", K(ret), K(i));
+        }
+      }
+    }
+  }
   if (OB_SUCC(ret) && !cte_ctx_.has_cte_param_list_) {
     cte_ctx_.cte_col_names_.reuse();
     for (int64_t i = 0; OB_SUCC(ret) && i < select_stmt->get_select_item_size(); i++) {
@@ -3101,7 +3115,6 @@ int ObSelectResolver::resolve_copy_outfile(const ParseNode *node,
                                            ObSelectIntoItem &into_item)
 {
   int ret = OB_SUCCESS;
-  ObSelectStmt *select_stmt = get_select_stmt();
   char delimiter = ',';
   char quote = '"';
   char escape = '"';
@@ -3109,8 +3122,7 @@ int ObSelectResolver::resolve_copy_outfile(const ParseNode *node,
   bool has_format = false;
   std::string nullstr;
   std::set<std::string> seen_options;
-  if (OB_ISNULL(node) || 2 != node->num_child_ || OB_ISNULL(node->children_[0])
-      || OB_ISNULL(select_stmt)) {
+  if (OB_ISNULL(node) || 2 != node->num_child_ || OB_ISNULL(node->children_[0])) {
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(resolve_into_const_node(node->children_[0], into_item.outfile_name_))) {
     LOG_WARN("failed to resolve COPY target path", K(ret));
@@ -3208,15 +3220,6 @@ int ObSelectResolver::resolve_copy_outfile(const ParseNode *node,
     const ObString null_value(static_cast<int32_t>(nullstr.length()), nullstr.data());
     if (OB_SUCC(ret) && OB_FAIL(ob_write_string(*allocator_, null_value, into_item.copy_nullstr_))) {
       LOG_WARN("failed to copy COPY null string", K(ret));
-    }
-  }
-  for (int64_t i = 0; OB_SUCC(ret) && i < select_stmt->get_select_item_size(); ++i) {
-    const SelectItem &select_item = select_stmt->get_select_item(i);
-    ObString header_name;
-    if (OB_FAIL(ob_write_string(*allocator_, select_item.alias_name_, header_name))) {
-      LOG_WARN("failed to copy COPY header name", K(ret), K(i));
-    } else if (OB_FAIL(into_item.copy_header_names_.push_back(header_name))) {
-      LOG_WARN("failed to append COPY header name", K(ret), K(i));
     }
   }
   return ret;

@@ -1400,6 +1400,11 @@ int ObServer::start()
   } else if (!stop_) {
     GCTX.status_ = SS_SERVING;
     GCTX.start_service_time_ = start_service_time;
+    if (OB_NOT_NULL(mods_ai_service_)) {
+      // The workers start before storage replay is readable. Look for durable
+      // work again once runtime and metadata are ready.
+      mods_ai_service_->wakeup();
+    }
     FLOG_INFO("[OBSERVER_NOTICE] observer start service", "start_service_time", GCTX.start_service_time_);
     LOG_DBA_INFO_V2(OB_SERVER_START_SUCCESS,
                     DBA_STEP_INC_INFO(server_start),
