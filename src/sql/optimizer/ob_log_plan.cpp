@@ -12738,6 +12738,116 @@ int ObLogPlan::try_push_topn_into_vector_index_scan(ObLogicalOperator *&top,
   return ret;
 }
 
+namespace {
+
+// A standalone JSON membership predicate (e.g. JSON_CONTAINS(tags, '"1pct"')) is a highly
+// selective tag filter. Predicates glued by OR (e.g. the ACL expression
+// `visibility='public' OR JSON_CONTAINS(...) OR ...`) are intentionally not matched.
+bool text_retrieval_has_standalone_json_membership(const ObIArray<ObRawExpr *> &filters)
+{
+  bool found = false;
+  for (int64_t i = 0; !found && i < filters.count(); ++i) {
+    const ObRawExpr *expr = filters.at(i);
+    while (NULL != expr && T_OP_BOOL == expr->get_expr_type() && 1 == expr->get_param_count()) {
+      expr = expr->get_param_expr(0);
+    }
+    if (NULL != expr && (T_FUN_SYS_JSON_CONTAINS == expr->get_expr_type() ||
+                         T_FUN_SYS_JSON_OVERLAPS == expr->get_expr_type())) {
+      found = true;
+    }
+  }
+  return found;
+}
+
+bool text_retrieval_filter_is_unsafe_for_over_fetch(const ObIArray<ObRawExpr *> &filters)
+{
+  bool unsafe = false;
+  for (int64_t i = 0; !unsafe && i < filters.count(); ++i) {
+    unsafe = NULL == filters.at(i) || filters.at(i)->has_flag(CNT_SUB_QUERY);
+  }
+  return unsafe;
+}
+
+// Decide whether the residual filters of a text retrieval scan may be applied after a
+// truncated (index-only) top-n scan, i.e. whether the top-n has to be over-fetched.
+int calc_text_retrieval_topn_over_fetch_state(ObLogTableScan &table_scan, bool &can_over_fetch)
+{
+  int ret = OB_SUCCESS;
+  can_over_fetch = false;
+  ObIArray<ObRawExpr *> &filters = table_scan.get_filter_exprs();
+  ObIArray<ObRawExpr *> &pd_filters = table_scan.get_pushdown_filter_exprs();
+  const bool has_filter = filters.count() > 0 || pd_filters.count() > 0;
+  if (!has_filter) {
+    // no residual filter: keep the original (exact) top-n pushdown semantics.
+  } else if (text_retrieval_has_standalone_json_membership(filters) ||
+             text_retrieval_has_standalone_json_membership(pd_filters)) {
+    // highly selective tag filter: keep the range scan + functional lookup plan.
+  } else if (text_retrieval_filter_is_unsafe_for_over_fetch(filters) ||
+             text_retrieval_filter_is_unsafe_for_over_fetch(pd_filters)) {
+    // subquery filters can not be safely applied after a truncated index scan.
+  } else {
+    can_over_fetch = true;
+  }
+  return ret;
+}
+
+// Build the over-fetch limit (2*k+32, k = limit + offset) as a plan-time constant.
+// If k can not be determined at plan time, leave the output NULL (no pushdown).
+int build_text_retrieval_over_fetch_topk_expr(ObOptimizerContext &ctx,
+                                              ObRawExpr *limit_expr,
+                                              ObRawExpr *offset_expr,
+                                              ObRawExpr *&over_fetch_limit_expr)
+{
+  int ret = OB_SUCCESS;
+  int64_t limit_count = 0;
+  int64_t offset_count = 0;
+  bool is_null_value = false;
+  const int64_t OVER_FETCH_FACTOR = 2;
+  const int64_t OVER_FETCH_EXTRA = 32;
+  over_fetch_limit_expr = NULL;
+  if (NULL == limit_expr || NULL == ctx.get_exec_ctx() || NULL == ctx.get_params()) {
+    // do nothing
+  } else if (!limit_expr->is_static_const_expr()) {
+    // do nothing
+  } else if (OB_FAIL(ObTransformUtils::get_limit_value(limit_expr,
+                                                       ctx.get_params(),
+                                                       ctx.get_exec_ctx(),
+                                                       &ctx.get_allocator(),
+                                                       limit_count,
+                                                       is_null_value))) {
+    ret = OB_SUCCESS;
+  } else if (is_null_value || limit_count <= 0) {
+    // do nothing
+  } else if (NULL != offset_expr && !offset_expr->is_static_const_expr()) {
+    // do nothing
+  } else if (NULL != offset_expr &&
+             OB_FAIL(ObTransformUtils::get_limit_value(offset_expr,
+                                                       ctx.get_params(),
+                                                       ctx.get_exec_ctx(),
+                                                       &ctx.get_allocator(),
+                                                       offset_count,
+                                                       is_null_value))) {
+    ret = OB_SUCCESS;
+  } else if (is_null_value || offset_count < 0) {
+    // do nothing
+  } else {
+    const int64_t k = limit_count + offset_count;
+    if (k > 0 && k <= (INT64_MAX - OVER_FETCH_EXTRA) / OVER_FETCH_FACTOR) {
+      ObConstRawExpr *const_expr = NULL;
+      if (OB_FAIL(ObRawExprUtils::build_const_int_expr(ctx.get_expr_factory(),
+                                                       ObIntType,
+                                                       k * OVER_FETCH_FACTOR + OVER_FETCH_EXTRA,
+                                                       const_expr))) {
+      } else {
+        over_fetch_limit_expr = const_expr;
+      }
+    }
+  }
+  return ret;
+}
+
+} // namespace
+
 int ObLogPlan::try_push_topn_into_text_retrieval_scan(ObLogicalOperator *&top,
                                                       ObRawExpr *topn_expr,
                                                       ObRawExpr *limit_expr,
@@ -12751,6 +12861,7 @@ int ObLogPlan::try_push_topn_into_text_retrieval_scan(ObLogicalOperator *&top,
   need_further_sort = true;
   ObLogTableScan *table_scan = NULL;
   bool has_multi_sort_keys = false;
+  bool can_over_fetch = false;
   ObRawExpr *pushed_limit_expr = NULL;
   ObRawExpr *pushed_offset_expr = NULL;
   if (OB_ISNULL(top) || OB_ISNULL(get_stmt())) {
@@ -12760,24 +12871,65 @@ int ObLogPlan::try_push_topn_into_text_retrieval_scan(ObLogicalOperator *&top,
   } else if (OB_FALSE_IT(table_scan = static_cast<ObLogTableScan*>(top))) {
   } else if (!table_scan->is_text_retrieval_scan() || table_scan->use_index_merge()) {
     // do nothing
-  } else if (table_scan->get_filter_exprs().count() != 0 ||
-             table_scan->get_pushdown_filter_exprs().count() != 0) {
+  } else if (NULL != table_scan->get_text_retrieval_info().topk_limit_expr_) {
+    // do nothing, topn has been pushed down already.
+  } else if (OB_FAIL(calc_text_retrieval_topn_over_fetch_state(*table_scan, can_over_fetch))) {
+  } else if (!can_over_fetch &&
+             (table_scan->get_filter_exprs().count() != 0 ||
+              table_scan->get_pushdown_filter_exprs().count() != 0)) {
     // do nothing, topn pushdown requires that only match filter exists on the base table.
   } else if (sort_keys.count() >= 1 && OB_NOT_NULL(sort_keys.at(0).expr_) &&
              sort_keys.at(0).expr_ == table_scan->get_text_retrieval_info().match_expr_) {
     // only accept match expr as prefix sort key.
     has_multi_sort_keys = sort_keys.count() == 1 ? false : true;
     need_further_sort = has_multi_sort_keys || table_scan->use_das() || need_exchange;
-    pushed_limit_expr = need_further_sort ? topn_expr : limit_expr;
-    pushed_offset_expr = need_further_sort ? NULL : offset_expr;
-    ObSEArray<OrderItem, 1> tmp_sort_keys;
-    table_scan->get_text_retrieval_info().topk_limit_expr_ = pushed_limit_expr;
-    table_scan->get_text_retrieval_info().topk_offset_expr_ = pushed_offset_expr;
-    table_scan->get_text_retrieval_info().sort_key_.expr_ = sort_keys.at(0).expr_;
-    table_scan->get_text_retrieval_info().sort_key_.order_type_ = sort_keys.at(0).order_type_;
-    table_scan->get_text_retrieval_info().with_ties_ = (has_multi_sort_keys || is_fetch_with_ties);
-    if (OB_FAIL(tmp_sort_keys.push_back(sort_keys.at(0)))) {
-    } else if (OB_FAIL(table_scan->set_op_ordering(tmp_sort_keys))) {
+    bool push = true;
+    ObRawExpr *over_fetch_limit_expr = NULL;
+    if (can_over_fetch) {
+      // Late materialization with over-fetch: the index scan returns only the top-n
+      // documents by relevance and the residual filters are applied after the document
+      // lookup, so fetch 2*k+32 documents from the index to keep enough rows that survive
+      // the filter. Conditions:
+      //   * the prefix sort key is the match expr and is descending, so the index-level
+      //     top-n is served by the block-max scan;
+      //   * the TOP-N sort is still kept above the scan (need_further_sort), so the final
+      //     order and tie-break are unchanged for the fetched rows;
+      //   * k is a plan-time constant, otherwise give up (no pushdown).
+      // A standalone JSON membership (tag) filter is highly selective, in that case the
+      // functional-lookup range-scan plan is kept instead (can_over_fetch is false).
+      push = false;
+      if (is_descending_direction(sort_keys.at(0).order_type_) && !is_fetch_with_ties &&
+          need_further_sort) {
+        if (OB_FAIL(build_text_retrieval_over_fetch_topk_expr(get_optimizer_context(),
+                                                              limit_expr,
+                                                              offset_expr,
+                                                              over_fetch_limit_expr))) {
+          // never fail the query for a missed optimization: keep the original plan.
+          ret = OB_SUCCESS;
+          over_fetch_limit_expr = NULL;
+        }
+        if (NULL != over_fetch_limit_expr) {
+          push = true;
+          pushed_limit_expr = over_fetch_limit_expr;
+          pushed_offset_expr = NULL;
+        }
+      }
+    } else {
+      pushed_limit_expr = need_further_sort ? topn_expr : limit_expr;
+      pushed_offset_expr = need_further_sort ? NULL : offset_expr;
+    }
+    if (!push) {
+      // do nothing, keep the plan as if topn was not pushed down.
+    } else {
+      ObSEArray<OrderItem, 1> tmp_sort_keys;
+      table_scan->get_text_retrieval_info().topk_limit_expr_ = pushed_limit_expr;
+      table_scan->get_text_retrieval_info().topk_offset_expr_ = pushed_offset_expr;
+      table_scan->get_text_retrieval_info().sort_key_.expr_ = sort_keys.at(0).expr_;
+      table_scan->get_text_retrieval_info().sort_key_.order_type_ = sort_keys.at(0).order_type_;
+      table_scan->get_text_retrieval_info().with_ties_ = (has_multi_sort_keys || is_fetch_with_ties);
+      if (OB_FAIL(tmp_sort_keys.push_back(sort_keys.at(0)))) {
+      } else if (OB_FAIL(table_scan->set_op_ordering(tmp_sort_keys))) {
+      }
     }
   }
   return ret;
