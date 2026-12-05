@@ -845,10 +845,11 @@ int ObDASHNSWScanIter::process_adaptor_state(bool is_vectorized)
                                                        K(data_filter_ctdef_), K(vec_index_type_), K(vec_idx_try_path_), K(adaptive_ctx_));
     }
   }
-  // A filtered HNSW search can exhaust a graph component before finding all
-  // requested VIDs. Rebuild the filter at the same SQL snapshot.
+  // A filtered graph search can exhaust a component before reaching the limit.
+  // Brute-force pre-filtering has already scored the full candidate set.
   if (OB_SUCC(ret) && empty_filter_fallback_ready_ && OB_NOT_NULL(adaptor_vid_iter_)
       && adaptor_vid_iter_->get_total() < limit_param_.limit_ + limit_param_.offset_
+      && !go_brute_force_
       && (is_pre_filter() || (is_adaptive_filter() && is_iter_filter()))
       && !is_ipivf() && !is_hnsw_bq() && vec_aux_ctdef_->relevance_col_cnt_ == 0
       && limit_param_.limit_ > 0

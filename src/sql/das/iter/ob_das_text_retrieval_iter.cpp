@@ -66,6 +66,7 @@ int ObDASTextRetrievalIter::set_query_token(const ObString &query_token)
       }
     }
     int64_t group_idx = ObNewRange::get_group_idx(group_id);
+    inv_idx_scan_param_.is_get_ = false;
     if (OB_FAIL(gen_default_inv_idx_scan_range(query_token, inv_idx_scan_range))) {
     } else if (need_inv_idx_agg_ && OB_FAIL(add_agg_rang_key(inv_idx_scan_range))) {
     } else if (FALSE_IT(inv_idx_scan_range.group_idx_ = group_idx)) {
@@ -89,6 +90,9 @@ int ObDASTextRetrievalIter::set_query_token_and_rangekey(const ObString &query_t
         group_id = exprs->at(i)->locate_expr_datum(*eval_ctx_).get_int();
       }
     }
+    // Complete (token, document ID) keys can use the storage multiget path.
+    const auto &read_info = ir_ctdef_->get_inv_idx_scan_ctdef()->table_param_.get_read_info();
+    inv_idx_scan_param_.is_get_ = batch_size > 0 && read_info.get_rowkey_count() == INV_IDX_ROWKEY_COL_CNT;
     if (OB_FAIL(add_inv_idx_point_ranges(query_token, doc_id, batch_size,
                                         ObNewRange::get_group_idx(group_id)))) {
     } else if (need_inv_idx_agg_ && (!inv_idx_agg_evaluated_ || need_inv_idx_agg_reset_)) {
@@ -429,7 +433,6 @@ int ObDASTextRetrievalIter::init_base_idx_scan_param(
     scan_param.key_ranges_.set_attr(ObMemAttr("ScanParamKR"));
     scan_param.tx_lock_timeout_ = rtdef->tx_lock_timeout_;
     scan_param.index_id_ = ctdef->ref_table_id_;
-    scan_param.is_get_ = false; // scan
     scan_param.is_for_foreign_check_ = false;
     scan_param.timeout_ = rtdef->timeout_ts_;
     scan_param.scan_flag_ = rtdef->scan_flag_;

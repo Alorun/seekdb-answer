@@ -108,7 +108,7 @@
 
 - name: ai_column_worker_thread_count
   type: INT
-  default: "8"
+  default: "1"
   range: "[1,64]"
   section: OBSERVER
   edit_level: STATIC_EFFECTIVE
