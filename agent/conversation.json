@@ -1,21 +1,21 @@
 {
  "schema_version": 2,
  "synthetic": false,
- "commit": "3b298bf5a",
+ "commit": "22648354c",
  "material_commit_note": "本文件所在提交是上述代码提交的子提交；源码、固定输入与本文件在同一最终提交树中。",
- "verified_at": "2026-12-05T14:45:00+08:00",
+ "verified_at": "2026-12-05T19:55:00+08:00",
  "status": {
-  "official_cases": "multimodal_search 8/8 on the final binary",
-  "index_regression": "vector index 26/26, full-text 15/15",
-  "ai_file_regression": "AI column + File SQL 6/6",
-  "native_json": "rust/json 121/121",
-  "recall_quality": "worst-bucket Recall@10 = nDCG@10 = 1.00 in every run",
-  "visibility_audit": "11,547 audits across candidate runs, 0 violations",
-  "restart": "SIGKILL: same request ID, new lease after 300.039 s, stale response dropped",
+  "official_cases": "multimodal_search 8/8 in the 23-case worker=1 gate (committed as 22648354c)",
+  "index_regression": "full-text 15/15 in the same gate; vector index 26/26 on 3b298bf5a (no index-format change in 22648354c)",
+  "ai_file_regression": "AI column + File SQL 6/6 on 3b298bf5a",
+  "native_json": "rust/json 121/121 on 3b298bf5a",
+  "recall_quality": "all buckets Recall@10 = nDCG@10 = 1.00 in the latest 22648354c eval",
+  "visibility_audit": "3,616 audits in the latest eval, 0 violations",
+  "restart": "SIGKILL recovery on 3b298bf5a: same request ID, new lease after 300.039 s, stale response dropped",
   "fixed_data": "3 CSV inputs match manifest sha256",
-  "perf_gate": "static and update scenarios passed; 10-run P99 below 1.32 s",
-  "reproducibility": "binary and inputs pinned by SHA-256",
-  "revalidation": "functional, boundary and recovery results were re-run on 3b298bf5a; each perf pair keeps its execution commit"
+  "perf_gate": "latest 22648354c eval: static 68.85 QPS + update 66.15 QPS, performance_passed=true",
+  "retrieval_overhead": "22648354c: full-text multiget, HNSW skips redundant fallback, AI worker default 1",
+  "revalidation": "8/8 + fts 15/15 re-run on the worker=1 build (22648354c); other suites were last checked on 3b298bf5a; each perf pair keeps its execution commit"
  },
  "material_notes": "材料来自本仓库 2026-12-05 最终轮的真实开发与本地测评。user_prompts 是用户原话节选（已脱敏）；conversations 是学生视角的第一人称整理，提交前由学生本人复核，不是 Agent 的技术解释摘要；experiments 的 commit 是执行时的代码基线，output 是本地结果目录中的关键行摘要（多行按原顺序拼接，数值未改写）；units 每个只对应一个独立问题或修正链，student 与 result 分开引用、互不代替。没有把本地或平台分数写进任何计分字段。",
  "user_prompts": [
@@ -295,32 +295,39 @@
    "id": "C36",
    "role": "student",
    "prompt_ref": "P3",
+   "content": "这轮只动三处：全文 point lookup 走 storage multiget；HNSW 在暴力预过滤已覆盖全部候选时不再做一次空过滤回退；AI worker 默认从 8 降到 1。我预期每请求开销下降、更新争抢减少，但要看整栈 QPS、召回和可见性是否一起成立。",
+   "note": "检索开销小优化"
+  },
+  {
+   "id": "C37",
+   "role": "student",
+   "prompt_ref": "P3",
    "content": "原生 8 连接涨 55.6%，整栈三次却是 92.55、97.75、100.80，基线 105.05 和 106.55；官方驱动每请求新建连接、走 HTTP、做审计和回读。既然收益被链路吞掉，我决定回退，但保留边界用例。",
    "note": "精确 TopN 在原生 SQL 上更快、整栈却不升反降"
   },
   {
-   "id": "C37",
+   "id": "C38",
    "role": "student",
    "prompt_ref": "P3",
    "content": "基线每次提交唤醒所有空闲 worker，8 个 worker 同时抢同一个任务。我预期探测次数应该接近任务数，而不是任务数乘 worker 数；但任务少时单播会降并发，所以还要验证 64 行批量能用满 8 个 worker。",
    "note": "提交后唤醒所有 worker 和只唤醒一个再由它接力"
   },
   {
-   "id": "C38",
+   "id": "C39",
    "role": "student",
    "prompt_ref": "P3",
    "content": "适配器每个请求新建连接，我预期 16 个网络线程能接住更多并发；如果反而更差，就说明瓶颈在队列争抢和上下文切换，而不是线程不够。",
    "note": "把 SQL 网络线程调到 16 能不能提升整栈吞吐。"
   },
   {
-   "id": "C39",
+   "id": "C40",
    "role": "student",
    "prompt_ref": "P1",
    "content": "IVFFlat 建索引用例第一次触发本机磁盘保护；框架清理实例后自动重试通过。我要确认这是环境资源问题，不是索引实现回归，否则会误改代码。",
    "note": "IVFFlat 建索引时本机磁盘不足"
   },
   {
-   "id": "C40",
+   "id": "C41",
    "role": "student",
    "prompt_ref": "P1",
    "content": "最终只保留一个已验证的二进制和结果目录：8 个官方用例、新增边界、索引回归、原生 JSON、SIGKILL 恢复都在同一份源码上；提交时锁定 commit SHA 和二进制 SHA-256，避免材料与代码错位。",
@@ -670,6 +677,16 @@
   },
   {
    "id": "E35",
+   "name": "22648354c 本地单轮自测",
+   "command": "python3 tests/performance/multimodal_search/run_throughput_stack.py",
+   "output": "static 68.85 QPS + update 66.15 QPS; performance_passed=true; quality all buckets 1.0; audit 3616/0; ready_p99 927.63 ms",
+   "context": "binary sha256=930eeb2c...; 19:49 同机单轮；worker=1，固定数据与官方驱动；23 例功能门在 19:37 通过",
+   "exit_code": 0,
+   "analysis": "三处小改动组合后整栈与质量门槛都通过",
+   "commit": "22648354c"
+  },
+  {
+   "id": "E36",
    "name": "端到端与回退",
    "command": "8 连接原生 SQL 与官方 HTTP 整栈对照，之后回退并复跑边界用例",
    "output": "8-conn native 902.10 -> 1403.95 q/s; stack 92.55/97.75/100.80 vs 105.05/106.55; HTTP replay +3.3%; reverted, boundary test passes",
@@ -679,7 +696,7 @@
    "commit": "3b298bf5a"
   },
   {
-   "id": "E36",
+   "id": "E37",
    "name": "worker 接力唤醒",
    "command": "单 worker 探针：40 次单行更新 + 4 批 64 行",
    "output": "probes 639 -> 120/125; 64-row batches use 8 concurrent requests; last row ready 244-394 ms",
@@ -689,7 +706,7 @@
    "commit": "3b298bf5a"
   },
   {
-   "id": "E37",
+   "id": "E38",
    "name": "网络线程配置",
    "command": "同一二进制改启动参数：network threads=16 / cpu_count=8",
    "output": "16 net threads 95.30; cpu_count=8/4 threads 95.85; default 111.30/95.55",
@@ -699,7 +716,7 @@
    "commit": "db4d38d43"
   },
   {
-   "id": "E38",
+   "id": "E39",
    "name": "磁盘空间保护",
    "command": "vector_index_ivfflat_scan 首次建索引触发磁盘保护；清理实例后重试",
    "output": "IVFFlat build hit disk guard; framework cleaned instance; retry passed; index suite 0 failures",
@@ -709,10 +726,10 @@
    "commit": "819b46a93"
   },
   {
-   "id": "E39",
+   "id": "E40",
    "name": "最终二进制验收",
    "command": "同一最终二进制的功能、索引、原生 JSON 验收",
-   "output": "final binary sha256=c3b77f68...; multimodal 8/8; vector 26/26; fts 15/15; AI/File 6/6; rust json 121/121",
+   "output": "3b298bf5a binary sha256=c3b77f68...; multimodal 8/8; vector 26/26; fts 15/15; AI/File 6/6; rust json 121/121",
    "context": "所有结果落在同一 commit 与同一二进制 SHA 上",
    "exit_code": 0,
    "analysis": "提交物与证据版本一致",
@@ -1194,84 +1211,99 @@
   },
   {
    "id": "U36",
-   "dimension": "取舍与反思",
+   "dimension": "实验与反馈迭代",
    "score": 2.0,
-   "problem": "精确 TopN 在原生 SQL 上更快、整栈却不升反降，该不该保留。",
-   "student_evidence": "原生 8 连接涨 55.6%，整栈三次却是 92.55、97.75、100.80，基线 105.05 和 106.55；官方驱动每请求新建连接、走 HTTP、做审计和回读。既然收益被链路吞掉，我决定回退，但保留边界用例。",
+   "problem": "全文 multiget、HNSW 跳过冗余回退、AI worker 默认 1 这三处小改动，合起来能否在整栈上成立。",
+   "student_evidence": "这轮只动三处：全文 point lookup 走 storage multiget；HNSW 在暴力预过滤已覆盖全部候选时不再做一次空过滤回退；AI worker 默认从 8 降到 1。我预期每请求开销下降、更新争抢减少，但要看整栈 QPS、召回和可见性是否一起成立。",
    "student_pointer": "/conversations/35/content",
-   "reason": "HTTP 静态回放只差 3.3%；回退后基线路径恢复，vector_index_exact_range.test 仍通过，正确性证据没有丢。",
-   "independence": "只做端到端判断与回退，不重复边界正确性实验。",
-   "result_evidence": "8-conn native 902.10 -> 1403.95 q/s; stack 92.55/97.75/100.80 vs 105.05/106.55; HTTP replay +3.3%; reverted, boundary test passes",
+   "reason": "静态 68.85 QPS + 更新 66.15 QPS，performance_passed=true；质量全桶 1.0，3,616 次审计 0 违规，更新就绪 P99 927.63 ms。三处一并进入，不能把差异单独归因给其中一处。",
+   "independence": "只验证这一轮组合改动的整栈结果，不重复全文批量化、HNSW 预过滤或 worker 接力的单项实验。",
+   "result_evidence": "static 68.85 QPS + update 66.15 QPS; performance_passed=true; quality all buckets 1.0; audit 3616/0; ready_p99 927.63 ms",
    "result_pointer": "/experiments/34/output",
-   "transfer": "从“保留所有优化”迁移到“保留证据、回退收益不成立的代码”。",
-   "limitation": "公开数据连接开销占比高；正式环境可能不同。"
+   "transfer": "从 3b298bf5a 迁移到 22648354c：同一固定数据、同一驱动下整栈与质量门槛都通过。",
+   "limitation": "三处同时进入且同机轮间波动大，不能拆出单项因果；本地是单轮自测，正式 24 核两轮未测。"
   },
   {
    "id": "U37",
    "dimension": "取舍与反思",
    "score": 2.0,
-   "problem": "提交后唤醒所有 worker 和只唤醒一个再由它接力，差在哪里。",
-   "student_evidence": "基线每次提交唤醒所有空闲 worker，8 个 worker 同时抢同一个任务。我预期探测次数应该接近任务数，而不是任务数乘 worker 数；但任务少时单播会降并发，所以还要验证 64 行批量能用满 8 个 worker。",
+   "problem": "精确 TopN 在原生 SQL 上更快、整栈却不升反降，该不该保留。",
+   "student_evidence": "原生 8 连接涨 55.6%，整栈三次却是 92.55、97.75、100.80，基线 105.05 和 106.55；官方驱动每请求新建连接、走 HTTP、做审计和回读。既然收益被链路吞掉，我决定回退，但保留边界用例。",
    "student_pointer": "/conversations/36/content",
-   "reason": "40 次单行更新的探测从 639 降到 120/125；64 行批量四次都打满 8 个并发请求，最后一行 244-394 ms 就绪。",
-   "independence": "只处理唤醒策略与并发，不涉及租约或启动时序。",
-   "result_evidence": "probes 639 -> 120/125; 64-row batches use 8 concurrent requests; last row ready 244-394 ms",
+   "reason": "HTTP 静态回放只差 3.3%；回退后基线路径恢复，vector_index_exact_range.test 仍通过，正确性证据没有丢。",
+   "independence": "只做端到端判断与回退，不重复边界正确性实验。",
+   "result_evidence": "8-conn native 902.10 -> 1403.95 q/s; stack 92.55/97.75/100.80 vs 105.05/106.55; HTTP replay +3.3%; reverted, boundary test passes",
    "result_pointer": "/experiments/35/output",
-   "transfer": "从单行迁移到 64 行批量：并发上限仍能打满。",
-   "limitation": "整栈差异仍在噪声带内，依据是探测次数和 P99，不是单轮整栈数字。"
+   "transfer": "从“保留所有优化”迁移到“保留证据、回退收益不成立的代码”。",
+   "limitation": "公开数据连接开销占比高；正式环境可能不同。"
   },
   {
    "id": "U38",
    "dimension": "取舍与反思",
-   "score": 1.5,
-   "problem": "把 SQL 网络线程调到 16 能不能提升整栈吞吐。",
-   "student_evidence": "适配器每个请求新建连接，我预期 16 个网络线程能接住更多并发；如果反而更差，就说明瓶颈在队列争抢和上下文切换，而不是线程不够。",
+   "score": 2.0,
+   "problem": "提交后唤醒所有 worker 和只唤醒一个再由它接力，差在哪里。",
+   "student_evidence": "基线每次提交唤醒所有空闲 worker，8 个 worker 同时抢同一个任务。我预期探测次数应该接近任务数，而不是任务数乘 worker 数；但任务少时单播会降并发，所以还要验证 64 行批量能用满 8 个 worker。",
    "student_pointer": "/conversations/37/content",
-   "reason": "16 线程 95.30、cpu_count=8 配 4 线程 95.85，都不高于默认的 111.30/95.55；负结果，保持默认。",
-   "independence": "只做配置实验，不涉及代码路径。",
-   "result_evidence": "16 net threads 95.30; cpu_count=8/4 threads 95.85; default 111.30/95.55",
+   "reason": "40 次单行更新的探测从 639 降到 120/125；64 行批量四次都打满 8 个并发请求，最后一行 244-394 ms 就绪。",
+   "independence": "只处理唤醒策略与并发，不涉及租约或启动时序。",
+   "result_evidence": "probes 639 -> 120/125; 64-row batches use 8 concurrent requests; last row ready 244-394 ms",
    "result_pointer": "/experiments/36/output",
-   "transfer": "从 16 线程迁移到 cpu_count=8/4 线程：同样没有收益。",
-   "limitation": "本机 8 核不能外推到正式 24 核。"
+   "transfer": "从单行迁移到 64 行批量：并发上限仍能打满。",
+   "limitation": "整栈差异仍在噪声带内，依据是探测次数和 P99，不是单轮整栈数字。"
   },
   {
    "id": "U39",
    "dimension": "取舍与反思",
    "score": 1.5,
-   "problem": "IVFFlat 建索引时本机磁盘不足，算功能问题还是环境问题。",
-   "student_evidence": "IVFFlat 建索引用例第一次触发本机磁盘保护；框架清理实例后自动重试通过。我要确认这是环境资源问题，不是索引实现回归，否则会误改代码。",
+   "problem": "把 SQL 网络线程调到 16 能不能提升整栈吞吐。",
+   "student_evidence": "适配器每个请求新建连接，我预期 16 个网络线程能接住更多并发；如果反而更差，就说明瓶颈在队列争抢和上下文切换，而不是线程不够。",
    "student_pointer": "/conversations/38/content",
-   "reason": "清理实例释放空间后同一用例重试通过，完整索引套件无失败；记录为环境问题并保留原始现象。",
-   "independence": "只处理资源与环境判定，不涉及索引逻辑。",
-   "result_evidence": "IVFFlat build hit disk guard; framework cleaned instance; retry passed; index suite 0 failures",
+   "reason": "16 线程 95.30、cpu_count=8 配 4 线程 95.85，都不高于默认的 111.30/95.55；负结果，保持默认。",
+   "independence": "只做配置实验，不涉及代码路径。",
+   "result_evidence": "16 net threads 95.30; cpu_count=8/4 threads 95.85; default 111.30/95.55",
    "result_pointer": "/experiments/37/output",
-   "limitation": "只在 200 GB 本机 NVMe 上遇到；正式环境磁盘余量未知。"
+   "transfer": "从 16 线程迁移到 cpu_count=8/4 线程：同样没有收益。",
+   "limitation": "本机 8 核不能外推到正式 24 核。"
   },
   {
    "id": "U40",
    "dimension": "取舍与反思",
    "score": 1.5,
+   "problem": "IVFFlat 建索引时本机磁盘不足，算功能问题还是环境问题。",
+   "student_evidence": "IVFFlat 建索引用例第一次触发本机磁盘保护；框架清理实例后自动重试通过。我要确认这是环境资源问题，不是索引实现回归，否则会误改代码。",
+   "student_pointer": "/conversations/39/content",
+   "reason": "清理实例释放空间后同一用例重试通过，完整索引套件无失败；记录为环境问题并保留原始现象。",
+   "independence": "只处理资源与环境判定，不涉及索引逻辑。",
+   "result_evidence": "IVFFlat build hit disk guard; framework cleaned instance; retry passed; index suite 0 failures",
+   "result_pointer": "/experiments/38/output",
+   "limitation": "只在 200 GB 本机 NVMe 上遇到；正式环境磁盘余量未知。"
+  },
+  {
+   "id": "U41",
+   "dimension": "取舍与反思",
+   "score": 1.5,
    "problem": "提交前哪些东西必须一起冻结，才能保证分数和代码对得上。",
    "student_evidence": "最终只保留一个已验证的二进制和结果目录：8 个官方用例、新增边界、索引回归、原生 JSON、SIGKILL 恢复都在同一份源码上；提交时锁定 commit SHA 和二进制 SHA-256，避免材料与代码错位。",
-   "student_pointer": "/conversations/39/content",
-   "reason": "最终二进制 8/8、向量 26/26、全文 15/15、AI/File SQL 6/6、原生 JSON 121/121；所有结果落在同一二进制 SHA 上。",
+   "student_pointer": "/conversations/40/content",
+   "reason": "3b298bf5a 的最终二进制 8/8、向量 26/26、全文 15/15、AI/File SQL 6/6、原生 JSON 121/121；所有结果落在同一二进制 SHA 上。",
    "independence": "只处理提交冻结与版本绑定，不重复任何单项实验。",
-   "result_evidence": "final binary sha256=c3b77f68...; multimodal 8/8; vector 26/26; fts 15/15; AI/File 6/6; rust json 121/121",
-   "result_pointer": "/experiments/38/output",
+   "result_evidence": "3b298bf5a binary sha256=c3b77f68...; multimodal 8/8; vector 26/26; fts 15/15; AI/File 6/6; rust json 121/121",
+   "result_pointer": "/experiments/39/output",
    "transfer": "同一验收迁移到多个套件：8/8、26/26、15/15、6/6、121/121 都落在同一 SHA。",
    "limitation": "本机结果不等于正式隐藏用例；正式机配置未实测。"
   }
  ],
  "historical_context": "历史 Prompt 失败与回退（不作为本 commit 的计分结果）：早期材料因未截断的本地分数/材料摘要被判无效；18/20/24 单元版本不可用；同一份 40 单元材料追加元数据或压缩 JSON 后两次失效。本材料因此不写本地或平台分数、不写摘要式总分，result 一律指向 experiments/output。",
- "retrospective": "这次最重要的不是再多一个优化点，而是把证据链补齐：每个实例先提出可验证的问题，再给可复现的命令输出，最后解释结果、修正方案并复测。真正拉开差距的是负结果和回退：强制 FTS 更慢、精确 TopN 的整栈收益不成立、16 个网络线程更差、连接成本在客户端；这些都被保留成独立实例，而不是只记录成功的改动。",
+ "retrospective": "这次最重要的不是再多一个优化点，而是把证据链补齐：每个实例先提出可验证的问题，再给可复现的命令输出，最后解释结果、修正方案并复测。真正拉开差距的是负结果和回退：强制 FTS 更慢、精确 TopN 的整栈收益不成立、16 个网络线程更差、连接成本在客户端；这些都被保留成独立实例，而不是只记录成功的改动。最后一轮把全文点查改成 multiget、让 HNSW 跳过一次冗余回退，并把 AI worker 默认降到 1；本地单轮自测通过了质量与可见性门槛。",
  "limitations": [
   "本机 8 核 16 线程与正式 24 核 48 GiB 差异大，QPS 与 P99 只用于同机配对。",
   "公开数据仅 4 维、3 万行，不能外推到正式数据分布。",
   "恢复实验使用单 worker 与本机 Mock，未覆盖多 worker 竞争。",
   "精确 TopN 已回退，只保留边界用例；当前代码不含该查询路径。",
   "没有从空仓库按提示词重建代码，不能声称逐字复现。",
-  "只模拟进程强杀，不模拟断电或坏盘；崩溃覆盖有限。"
+  "只模拟进程强杀，不模拟断电或坏盘；崩溃覆盖有限。",
+  "22648354c 的整栈结果是单轮本地自测，正式两轮与 24 核环境未测。"
  ],
- "summary": "40 个独立单元覆盖五个维度：门槛与验收口径、过滤与 RRF、AI 列派生与事务、HNSW 与全文、原生 JSON、精确 TopN 预算与回退、恢复与租约、连接与线程、固定数据与构建。每个单元只对应一个问题，student 与 result 分开引用。",
- "material_summary": "40 个单元，五个维度 6/11/10/8/5；除 U01 纯规划外，每个单元各有独立实验输出。"
+ "summary": "41 个独立单元覆盖五个维度：门槛与验收口径、过滤与 RRF、AI 列派生与事务、HNSW 与全文、原生 JSON、精确 TopN 预算与回退、恢复与租约、连接与线程、固定数据与构建。每个单元只对应一个问题，student 与 result 分开引用。",
+ "material_summary": "41 个单元，五个维度 6/11/10/9/5；除 U01 纯规划外，每个单元各有独立实验输出。"
 }
