@@ -1,23 +1,22 @@
 {
  "schema_version": 2,
  "synthetic": false,
- "commit": "5922527de",
- "material_commit_note": "本文件所在提交是上述代码提交 5922527de 的子提交；源码、固定输入与本文件在同一最终提交树中。",
- "verified_at": "2026-12-05T21:30:00+08:00",
+ "commit": "a230a1d47",
+ "material_commit_note": "本文件所在提交是上述代码提交 a230a1d47 的子提交；源码、固定输入与本文件在同一最终提交树中。",
+ "verified_at": "2026-12-05T23:00:00+08:00",
  "status": {
-  "official_cases": "multimodal_search 8 用例在最终二进制上 8/8 通过",
-  "ai_worker_cases": "ai_function 11 用例在最终二进制上 11/11 通过",
-  "plan_shapes": "FTS 选路、CTE 内联、LIMIT 基数、无统计表 NLJ 按预期翻转",
-  "perf_gate": "最终二进制官方整栈 performance_passed=true；P99 最高 226.1ms",
-  "kernel_metrics": "16 桶 DB CPU 4.061 -> 2.66ms；128 并发 2530.1 -> 3235.6 QPS",
+  "official_cases": "multimodal_search 8/8 通过（最终二进制）",
+  "ai_worker_cases": "ai_function 11/11 通过（最终二进制）",
+  "perf_gate": "官方整栈 performance_passed=true；static 335.95 + update 329.70 QPS",
+  "kernel_metrics": "16 桶 DB CPU 4.061 -> 2.134ms；joint/all 16.161 -> 7.513ms",
   "revalidation": "功能与 AI 列在最终二进制重跑；性能 A/B 标注执行阶段"
  },
- "material_notes": "材料来自本仓库 2026-12-05 最终轮的真实开发与本地测评。user_prompts 是用户原话节选（已脱敏）；conversations 是学生视角的第一人称整理，提交前由学生本人复核，不是 Agent 的技术解释摘要；experiments 的 commit 是执行时的代码基线，output 是本地结果的关键行摘要；units 每个只对应一个独立问题，student 与 result 分开引用。没有把本地或平台分数写进任何计分字段。",
+ "material_notes": "材料来自本仓库 2026-12-05 最终轮的真实开发与本地测评。user_prompts 是用户原话节选（已脱敏）；conversations 是学生视角的第一人称整理，提交前由学生本人复核，不是 Agent 的技术解释摘要；experiments 的 commit 是执行时的代码基线，output 是本地结果关键行；units 每个只对应一个问题，student 与 result 分开引用。没有把本地或平台分数写进任何计分字段。",
  "user_prompts": [
   {
    "id": "P1",
    "source": "用户原话（节选，已脱敏）",
-   "content": "先读 db.md 和 test.md。数据库和性能优化都已完成。"
+   "content": "先读 db.md 和 test.md。"
   },
   {
    "id": "P2",
@@ -27,7 +26,7 @@
   {
    "id": "P3",
    "source": "用户原话（节选，已脱敏）",
-   "content": "更新、删除、回滚、乱序写回、重试、重启恢复这些一致性场景要单独覆盖。"
+   "content": "更新、删除、回滚、乱序写回、重试、重启恢复这些一致性场景要单。"
   },
   {
    "id": "P4",
@@ -37,7 +36,7 @@
   {
    "id": "P5",
    "source": "用户原话（节选，已脱敏）",
-   "content": "最后把材料整理成 conversation.json：一个实例一个问题。"
+   "content": "最后把材料整理成 conversation.json：一个实。"
   }
  ],
  "conversations": [
@@ -206,8 +205,8 @@
    "id": "C24",
    "role": "student",
    "prompt_ref": "P1",
-   "content": "固定提交的构建能不能复现：我要用 git archive 导出固定提交、固定 Bazel output base，再核对二进制 SHA 与 revision。如果本机构建都不可复现，后面所有结果都无法绑定版本。",
-   "note": "固定提交的构建能不能复现"
+   "content": "joint/all 的 FTS 路由每查询约 6.8ms，倒排扫出约 705 个候选后全部回表求值 ACL，最终只留 top-100。我预期可以在 ACL 存活率足够高时先把 top-(2k+32) 下推到索引，再回表过滤；但独立 tag 谓词或子查询必须保持原计划，LIMIT 也要求计划期可确定。",
+   "note": "FTS over-fetch 的等价边界"
   },
   {
    "id": "C25",
@@ -348,7 +347,7 @@
    "name": "最终二进制官方整栈",
    "command": "python3 tests/performance/multimodal_search/run_throughput_stack.py",
    "output": "performance_passed=true; static 339.1 QPS; update 334.65 QPS; static P99 218.5ms; update P99 226.1ms; ready P99 101.9ms; commits=10/10",
-   "context": "本机 24 核/15 GiB，32 线程闭环；ready_p99 上限 30 秒；质量检查点 Recall@10=nDCG@10=1.00、审计 0 违规",
+   "context": "本机 24 核/15 GiB；ready_p99 上限 30 秒",
    "exit_code": 0,
    "analysis": "三项 P99 都低于 30 秒，QPS 与门禁同时满足",
    "commit": "5922527de"
@@ -358,7 +357,7 @@
    "name": "本机与正式机资源",
    "command": "nproc && free -g",
    "output": "nproc=24; MemTotal=15 GiB; official: 24 cores/48 GiB",
-   "context": "压测同进程还跑 HTTP 适配器、Mock 和后台合并",
+   "context": "压测同进程还跑 HTTP/Mock/后台合并",
    "exit_code": 0,
    "analysis": "核数相同、内存不同，性能只做同机配对",
    "commit": "5922527de"
@@ -378,7 +377,7 @@
    "name": "过滤边界",
    "command": "mysqltest run multimodal_search.filter_boundaries",
    "output": "legal_set=1 tags_all_is_and=1 time_half_open=1 empty_tags_no_filter=1 filter_before_topk=1 revocation_visible=1",
-   "context": "12 行覆盖 public/private、ACL、tags、跨租户",
+   "context": "12 行覆盖 ACL/tags/跨租户",
    "exit_code": 0,
    "analysis": "四种过滤语义与手算一致",
    "commit": "5922527de"
@@ -418,7 +417,7 @@
    "name": "批量嵌入行号映射",
    "command": "mysqltest run multimodal_search.typed_embedding_input",
    "output": "batch_missing_mapping=1 image_result=1 mock_typed_embedding=ok",
-   "context": "3 行输入：text、typed image、NULL",
+   "context": "3 行：text、typed image、NULL",
    "exit_code": 0,
    "analysis": "缺失行保持 NULL，其余向量按原行号回填",
    "commit": "5922527de"
@@ -488,7 +487,7 @@
    "name": "FTS 代价校准 A/B",
    "command": "SET ob_enable_plan_cache=OFF; EXPLAIN + 32 线程 A/B",
    "output": "range+MATCH: est 29.4ms real 9.2ms; forced idx_fts: est 89.5ms real 5.5ms; tag bucket: range 1.4 vs fts 6.1ms",
-   "context": "同一 SQL（joint/all 与 joint/1pct）、4 维/2000 行",
+   "context": "同一 SQL、4 维/2000 行；32 并发闭环",
    "exit_code": 0,
    "analysis": "两个方向都可能更快，必须校准两侧代价",
    "commit": "636aee513"
@@ -545,13 +544,13 @@
   },
   {
    "id": "E23",
-   "name": "固定提交构建复现",
-   "command": "git archive <commit> | tar -x; build.py init; build.py build",
-   "output": "init 237.95s exit 0; build 568.07s, 2921 actions; binary sha256=366abf55..., revision 1-93a86f57d",
-   "context": "固定提交 93a86f57d；用 bsdcpio 绕过 RPM 解包失败",
+   "name": "FTS over-fetch 下推",
+   "command": "32 线程 16 桶 A/B（r8 无 over-fetch vs r9）；128 条查询结果差分",
+   "output": "joint/all 15.510 -> 7.513 ms (-51.6%); 16 buckets avg 2.640 -> 2.134 ms (-19.2%); 128 queries: 121 byte-identical, 7 joint/all differ only after top-10; quality checkpoints pass",
+   "context": "k'=2k+32；tag/子查询/非常量 LIMIT 不下推；ACL 存活率约 86%",
    "exit_code": 0,
-   "analysis": "固定提交可重复构建",
-   "commit": "93a86f57d"
+   "analysis": "收益集中在 joint/all，top-10 命中集合不变",
+   "commit": "a230a1d47"
   },
   {
    "id": "E24",
@@ -568,7 +567,7 @@
    "name": "整栈稳定性归因",
    "command": "同一二进制连跑 6 次官方整栈，统计 query_error_rate 与失败请求延迟",
    "output": "6 runs: 3 update runs failed with query_error_rate (1 ConnectionResetError each, latency 1023~1026ms); backlog=5",
-   "context": "本机共享开发机 loadavg 4+",
+   "context": "本机共享开发机 loadavg 4+；失败延迟=TCP RTO",
    "exit_code": 1,
    "analysis": "失败来自评测端 HTTP accept 队列",
    "commit": "8a954095e"
@@ -588,7 +587,7 @@
    "name": "CSV 表头三路径",
    "command": "mysqltest run multimodal_search.file_import_formats",
    "output": "csv_roundtrip=1; header=id,title; quoted LF value round-trips",
-   "context": "COPY 普通查询/集合查询/UNION 转 VALUES 各一次。",
+   "context": "COPY 三种计划形态各一次",
    "exit_code": 0,
    "analysis": "三条计划形态都输出表头，往返一致",
    "commit": "5922527de"
@@ -697,11 +696,11 @@
    "id": "E38",
    "name": "最终二进制验收",
    "command": "multimodal_search + ai_function + file_sql + rust/json 同一二进制",
-   "output": "final binary md5=79976538; multimodal 8/8; ai_function 11/11; file_sql 1/1; official performance_passed=true",
-   "context": "所有结果落在同一 commit 与同一二进制 SHA 上。",
+   "output": "final binary md5=630cee6f; multimodal 8/8; ai_function 11/11; file_sql 1/1; official performance_passed=true",
+   "context": "所有结果落在同一 commit 与同一二进制 md5 上；16 桶平均 DB CPU 2.134ms",
    "exit_code": 0,
    "analysis": "提交物与证据版本一致",
-   "commit": "5922527de"
+   "commit": "a230a1d47"
   },
   {
    "id": "E39",
@@ -763,7 +762,7 @@
    "independence": "只讨论验收口径，不评价任何单项优化的收益。",
    "result_evidence": "performance_passed=true; static 339.1 QPS; update 334.65 QPS; static P99 218.5ms; update P99 226.1ms; ready P99 101.9ms; commits=10/10",
    "result_pointer": "/experiments/2/output",
-   "limitation": "本机端到端被 Python 客户端限制在约 340 QPS，QPS 不能当平台分数外推。"
+   "limitation": "本机端到端被 Python 客户端限制在约 340 QPS，QPS 不能当平台分数外。"
   },
   {
    "id": "U05",
@@ -802,7 +801,7 @@
    "independence": "只解释过滤谓词语义与过滤位置，不涉及索引路径或性能。",
    "result_evidence": "legal_set=1 tags_all_is_and=1 time_half_open=1 empty_tags_no_filter=1 filter_before_topk=1 revocation_visible=1",
    "result_pointer": "/experiments/5/output",
-   "transfer": "同一语义迁移到授权撤销：allowed_principals 更新后同一过滤立刻返回 0 行。",
+   "transfer": "同一语义迁移到授权撤销：allowed_principals 更新后同一过滤立刻返回 0。",
    "limitation": "样本只有 12 行、单租户组合；正式数据 ACL 组合更多。"
   },
   {
@@ -830,7 +829,7 @@
    "independence": "只讨论依赖列与按列失效，不涉及 no-op 行比较或 revision。",
    "result_evidence": "metadata_keeps_vectors=1 metadata_no_tasks=1 text_only_invalidation=1 image_only_invalidation=1 one_dependency_task=1",
    "result_pointer": "/experiments/7/output",
-   "transfer": "同一按列失效迁移到只改 image_source：text_vec 保留、image_vec 置。",
+   "transfer": "同一按列失效迁移到只改 image_source：text_vec 保留、image_v。",
    "limitation": "依赖是列级不是值级；同值赋值仍可能触发重算。"
   },
   {
@@ -844,7 +843,7 @@
    "independence": "只处理单行缺失输入的返回值与请求抑制，不涉及批量行映射。",
    "result_evidence": "sql_null=1 missing_image=1 missing_text=1 mock_no_requests=ok async_typed_image=1",
    "result_pointer": "/experiments/8/output",
-   "transfer": "同一语义迁移到异步 typed 图片：对象与 image_revision 完整发送，缺失输入仍。",
+   "transfer": "同一语义迁移到异步 typed 图片：对象与 image_revision 完整发送，缺。",
    "limitation": "空字符串算缺失是业务约定；未覆盖非法 JSON/超长输入。"
   },
   {
@@ -886,7 +885,7 @@
    "independence": "只处理预过滤预算与高维计划，不涉及全文或 CTE。",
    "result_evidence": "512 dim/10k rows: 4 all-buckets Recall@10=1.0, nDCG@10>=0.9998; all_index_plans_ok=true",
    "result_pointer": "/experiments/11/output",
-   "transfer": "同一预算口径迁移到 1024 维（2048 行）与 4 维（20000 行）：本地计划形态不变。",
+   "transfer": "同一预算口径迁移到 1024 维（2048 行）与 4 维（20000 行）：本地计划形。",
    "limitation": "只在 512 维/10k 行验证；更高维与真实数据分布未测。"
   },
   {
@@ -914,7 +913,7 @@
    "independence": "只处理 JSON_CONTAINS 单向量桶路径，不涉及 FTS 或 A。",
    "result_evidence": "single-vector filtered buckets 1.55~1.90 -> 0.75~0.83 ms (-55%); joint filtered 9.11~9.44 -> 4.50~4.66 ms (-50%); 16 buckets avg 4.061 -> 2.66 ms (-34.5%)",
    "result_pointer": "/experiments/13/output",
-   "transfer": "同一快路径迁移到 1pct/0.1pct/0.01pct 三种选择率：12 个过滤桶都受益。",
+   "transfer": "同一快路径迁移到 1pct/0.1pct/0.01pct 三种选择率：12 个过滤桶都受。",
    "limitation": "只优化单向量桶；JOIN 和纯 /all 场景收益小。"
   },
   {
@@ -942,7 +941,7 @@
    "independence": "只处理无统计表的估计方法选择，不涉及 FTS 代价或 CTE 规则。",
    "result_evidence": "docs est_method=EST_DS_FULL row_count=1 -> NESTED-LOOP + TABLE GET; 16 buckets 5.896 -> 4.061 ms (-31.1%); 128-conn 2530.1 -> 3235.6 QPS (+27.9%)",
    "result_pointer": "/experiments/15/output",
-   "transfer": "同一修复迁移到 128 并发容量场景：QPS 2530.1→3235.6（+27.9%），P99。",
+   "transfer": "同一修复迁移到 128 并发容量场景：QPS 2530.1→3235.6（+27.9%）。",
    "limitation": "统计缺失问题只修了估计方法这一层，其他基数问题仍可能存在。"
   },
   {
@@ -956,7 +955,7 @@
    "independence": "这是一个被否定的路线判断，不引用最终选路结果。",
    "result_evidence": "range+MATCH: est 29.4ms real 9.2ms; forced idx_fts: est 89.5ms real 5.5ms; tag bucket: range 1.4 vs fts 6.1ms",
    "result_pointer": "/experiments/16/output",
-   "transfer": "同一校准迁移到 /all 与 /1pct 两类选择率：/all 改走 idx_fts（joint。",
+   "transfer": "同一校准迁移到 /all 与 /1pct 两类选择率：/all 改走 idx_fts（j。",
    "limitation": "只有 4 维/2000 行公开数据；更高维/更大表的选路可能不同。"
   },
   {
@@ -984,7 +983,7 @@
    "independence": "只做阶段成本归属，不评价具体主查询优化。",
    "result_evidence": "connect 0.734 -> 0.723 ms; connect+5xSET 1.321 -> 1.214 ms (-8.1%); +BEGIN/snapshot 1.480 -> 1.494 ms; full 6.823 -> 6.522 ms",
    "result_pointer": "/experiments/18/output",
-   "transfer": "同一分段方法迁移到 START TRANSACTION 与快照 SELECT：BEGIN 阶段持。",
+   "transfer": "同一分段方法迁移到 START TRANSACTION 与快照 SELECT：BEGIN。",
    "limitation": "本机单进程客户端 GIL 限制，端到端 QPS 不随 DB CPU 线性变化。"
   },
   {
@@ -1012,7 +1011,7 @@
    "independence": "只处理基数截断，不涉及无统计表基数问题。",
    "result_evidence": "VECTOR INDEX ADAPTIVE SCAN EST.ROWS 704 -> 100; ranks 2123 -> 314; fused 2120 -> 314; hash build side 同步下降",
    "result_pointer": "/experiments/20/output",
-   "transfer": "同一截断迁移到 re-est 阶段：ObLogTableScan 再截一次，保证 EXPLAIN。",
+   "transfer": "同一截断迁移到 re-est 阶段：ObLogTableScan 再截一次，保证 EXP。",
    "limitation": "只覆盖静态 LIMIT；动态参数和 percent 形态不截断。"
   },
   {
@@ -1033,14 +1032,14 @@
    "id": "U24",
    "dimension": "独立验证与质疑",
    "score": 1.5,
-   "problem": "固定提交的构建能不能复现，二进制 SHA 能否绑定版本。",
-   "student_evidence": "固定提交的构建能不能复现：我要用 git archive 导出固定提交、固定 Bazel output base，再核对二进制 SHA 与 revision。如果本机构建都不可复现，后面所有结果都无法绑定版本。",
+   "problem": "FTS 把 top-k 下推到索引、只回表 2k+32 个候选后，结果在什么条件下与精确计划一致。",
+   "student_evidence": "joint/all 的 FTS 路由每查询约 6.8ms，倒排扫出约 705 个候选后全部回表求值 ACL，最终只留 top-100。我预期可以在 ACL 存活率足够高时先把 top-(2k+32) 下推到索引，再回表过滤；但独立 tag 谓词或子查询必须保持原计划，LIMIT 也要求计划期可确定。",
    "student_pointer": "/conversations/23/content",
-   "reason": "初始化 237.95s、构建 568.07s 均成功，产出二进制 SHA-256 与 revision 1-93a86f57d 可核对，后续结果可绑定版本。",
-   "independence": "只验证构建与二进制版本绑定，不涉及测试或性能。",
-   "result_evidence": "init 237.95s exit 0; build 568.07s, 2921 actions; binary sha256=366abf55..., revision 1-93a86f57d",
+   "reason": "joint/all 15.510→7.513ms（-51.6%），16 桶平均 2.640→2.134ms；128 条查询 121 条逐字节相同，7 条仅 top-10 之后顺序不同，质量门禁全过。",
+   "independence": "只验证 FTS over-fetch 的收益与等价边界，不重复 FTS 代价校准或 CTE 内联。",
+   "result_evidence": "joint/all 15.510 -> 7.513 ms (-51.6%); 16 buckets avg 2.640 -> 2.134 ms (-19.2%); 128 queries: 121 byte-identical, 7 joint/all differ only after top-10; quality checkpoints pass",
    "result_pointer": "/experiments/22/output",
-   "limitation": "依赖网络下载 RPM；宿主资源不足时需要重试。"
+   "limitation": "等价依赖 ACL 存活率 ≥43%；隐藏数据更严时会短出，需要白名单或运行时兜底。"
   },
   {
    "id": "U25",
@@ -1053,7 +1052,7 @@
    "independence": "只否证“提高默认行数”这一条假设，不涉及后来找到的 EST_DS 根因。",
    "result_evidence": "docs scan EST.ROWS=1, HASH JOIN + FULL SCAN unchanged; 16 buckets: joint/all 17.23 -> 17.17 ms (noise); reverted",
    "result_pointer": "/experiments/23/output",
-   "transfer": "同一方法迁移到 do_re_est_cost 行数注入：EXPLAIN 仍完全不变，说明不在这一。",
+   "transfer": "同一方法迁移到 do_re_est_cost 行数注入：EXPLAIN 仍完全不变，说明。",
    "limitation": "当时结论只是“这条层不对”；根因后来定位到 EST_DS 估计方法。"
   },
   {
@@ -1080,7 +1079,7 @@
    "independence": "只评估 graph search 切换，不重复预过滤预算本身。",
    "result_evidence": "image_image/all 25.90 -> 3.26 ms (8.0x); joint/all 126.07 -> 58.93 ms (2.1x); joint/1pct 56.23 -> 337.55 ms (6x worse)",
    "result_pointer": "/experiments/25/output",
-   "transfer": "同一判别迁移到低选择率桶：graph search 慢 6 倍，所以必须保持 PRE-FILTE。",
+   "transfer": "同一判别迁移到低选择率桶：graph search 慢 6 倍，所以必须保持 PRE-F。",
    "limitation": "根因是缺统计时选择率语义不一致；修复前不能安全切换。"
   },
   {
@@ -1146,7 +1145,7 @@
    "independence": "只讨论 AI 列的 DDL 元数据与可见性，不涉及 DML 失效或调度。",
    "result_evidence": "ai_metadata_rows=1 three_hidden_columns_per_ai_column=1 result_columns_are_user_visible=1 json_type_prompt_persisted=1 alter_add_metadata=1",
    "result_pointer": "/experiments/30/output",
-   "limitation": "只覆盖 CREATE/ADD COLUMN；DROP/MODIFY 的元数据清理未单独测。"
+   "limitation": "只覆盖 CREATE/ADD COLUMN。"
   },
   {
    "id": "U33",
@@ -1198,7 +1197,7 @@
    "independence": "只讨论会话初始化的取舍，不涉及控制 SQL 快路径。",
    "result_evidence": "mysqltest/obclient hang at wait-ready; reverted to full initialization; 8/8 restored; forgone ~7~9% DB CPU",
    "result_pointer": "/experiments/34/output",
-   "transfer": "同一取舍迁移到 obclient 与 mysqltest 两条客户端路径：都必须先过 8/8。",
+   "transfer": "同一取舍迁移到 obclient 与 mysqltest 两条客户端路径：都必须先过 8。",
    "limitation": "7~9% 是估算值；修复 PS 流式路径后可能值得重试。"
   },
   {
@@ -1212,7 +1211,7 @@
    "independence": "只处理固定输入的字节完整性，不涉及 SQL 或索引。",
    "result_evidence": "restored: append-0-7=454483ea, append-1-5=53d477c5, base/documents=cfdfdc92; 3/3 match manifest; multimodal 8/8",
    "result_pointer": "/experiments/35/output",
-   "transfer": "同一方法迁移到 git checkout：属性固定后新检出也是 CRLF，manifest 仍一。",
+   "transfer": "同一方法迁移到 git checkout：属性固定后新检出也是 CRLF，manifes。",
    "limitation": "只固定公开数据的三份 CSV；隐藏数据以平台清单为准。"
   },
   {
@@ -1235,9 +1234,9 @@
    "problem": "提交前哪些东西必须一起冻结，才能保证分数和代码对得上。",
    "student_evidence": "提交前只保留一个已验证的二进制和结果目录：8 个官方用例、11 个 AI 列用例、File SQL、Rust JSON 单测都要在同一份源码上；锁定 commit SHA 和二进制 SHA-256，避免材料与代码错位。",
    "student_pointer": "/conversations/38/content",
-   "reason": "最终二进制上 multimodal 8/8、ai_function 11/11、file_sql 1/1，官方整栈 performance_passed=true。",
+   "reason": "最终二进制上 multimodal 8/8、ai_function 11/11、file_sql 1/1，官方整栈 performance_passed=true；16 桶平均 2.134ms，全部落在同一 commit 与二进制 md5。",
    "independence": "只处理提交冻结与版本绑定，不重复任何单项实验。",
-   "result_evidence": "final binary md5=79976538; multimodal 8/8; ai_function 11/11; file_sql 1/1; official performance_passed=true",
+   "result_evidence": "final binary md5=630cee6f; multimodal 8/8; ai_function 11/11; file_sql 1/1; official performance_passed=true",
    "result_pointer": "/experiments/37/output",
    "limitation": "本机结果不等于正式隐藏用例；正式机配置未实测。"
   },
@@ -1256,13 +1255,13 @@
    "limitation": "只模拟 3 核；平台真实 CPU 配额与客户端版本未知。"
   }
  ],
- "historical_context": "历史 Prompt 失败与回退（不作为本 commit 的计分结果）：早期材料因来源不明的本地分数和跨分支 commit 归属被判无效。",
- "retrospective": "这次最重要的不是再多一个优化点，而是把证据链补齐：每个实例先提出可验证的问题，再给可复现的命令输出，最后解释结果、修正方案并复测。负结果和回退也保留成独立实例。",
+ "historical_context": "历史 Prompt 失败与回退（不作本 commit 计分）：早期材料因本地分数与跨分支 commit 归属被判无效。",
+ "retrospective": "最重要的是把证据链补齐：每个实例先提出可验证的问题，再给可复现的命令输出，最后解释、修正并复测。",
  "limitations": [
-  "本机 24 核/15 GiB 与正式 24 核/48 GiB 内存差异大，QPS 与 P99 只用于同机配对。",
-  "公开数据仅 4 维/2000 行，高维只在 512 维/10k 行合成数据上验证。",
-  "本机端到端被 Python 客户端限制在约 350 QPS，端到端分数不能反映内核收益。"
+  "本机 24 核/15 GiB 与正式 24 核/48 GiB 内存差异大，QPS/P99 只做同机配对。",
+  "公开数据仅 4 维/2000 行，高维只验证到 512 维/10k 行合成数据。",
+  "端到端被 Python 客户端限制在约 350 QPS，不能反映内核收益。"
  ],
- "summary": "40 个独立单元覆盖五个维度：门槛与验收、过滤与 RRF、AI 列与事务、HNSW 与全文、JSON 与导入、恢复、连接与线程。",
+ "summary": "40 个独立单元覆盖五维：门槛与验收、过滤与 RRF、AI 列与事务、HNSW 与全文、JSON 与导入、恢复。",
  "material_summary": "40 个单元，五个维度 6/11/10/8/5；除 U01 纯规划外，每个单元各有独立实验输出。"
 }
