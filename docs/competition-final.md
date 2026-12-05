@@ -225,3 +225,53 @@ chmod +x /tmp/seekdb-mm-local-binary
 第一版候选另用官方 HTTP 客户端、适配器和静态负载窗口，在同一份预热数据上交替测量读路径。基线两次为 51.60 和 49.00 QPS，候选为 52.40 和 51.50 QPS，均值差约 3.3%。原始记录在 `/tmp/seekdb-mm-breakthrough/adapter-replay.log`。
 
 最终版二进制 SHA-256 为 `f17faec69d25426542ffb6b02b4b9c94edc3362a08eaf4ceeceb6b382db15bd9`。官方功能 8/8、新增边界用例和 6 项定向回归均已在此二进制上复验。性能驱动含 2,977 次最终版可见性审计，违规为零。最终版留作本地候选，公开场景的最高端到端成绩仍来自基线，官方配置未实测。
+
+## 按性能排名复测
+
+以下对照以原版驱动输出的 `performance_passed=true` 为前提，总分取静态查询 QPS 与持续更新查询 QPS 之和。对照沿用同一个公开数据集、32 并发、HTTP 适配器、Mock AI、质量阈值和本机 ext4。每个完整运行都从独立的数据目录启动。
+
+用户补充正式评测的 P99 上限约为 30 秒，超限可能导致性能成绩无效。本地公开清单将更新向量就绪 P99 限制在 30,000 ms，查询 P99 由驱动记录，公开配置的 `p99_max_ms` 为 `null`。这轮同时核对静态查询、更新查询以及更新就绪三个 P99。正式阈值适用的指标以评测平台为准。[公开清单](../tests/performance/multimodal_search/data/manifest.json#L85)
+
+### 每次请求重建连接的开销
+
+适配器为普通查询新建 PyMySQL 连接，设置会话变量，在事务内建立快照，然后执行检索和候选可见性校验。单客户端依次测量相同请求时，连接约 13.5 ms，会话设置约 0.67 ms，建立快照约 0.28 ms，搜索在基线上约 2.90 ms、在精确范围候选上约 1.67 ms。8 个独立客户端的每条请求仍新建连接。两次精确范围候选为 242.25 和 244.23 查询/秒，叠加会话整数快速转换后两次为 241.79 和 240.79 查询/秒。这个转换实验从最终源码中撤回。原始计时在 `/tmp/seekdb-mm-rank/connection-replay.log`。
+
+单独测量 PyMySQL 1.2.4 的连接对象构造，即使延迟发起网络连接，两次测量的中位数仍约为 13.0–13.8 ms。该路径调用 `ssl.create_default_context()`，单独计时约 12.9–13.6 ms。真实连接读取服务端问候、认证、设置字符集的中位数分别约为 0.07、0.36 和 0.16 ms。TLS 上下文在数据库握手前构造。在无网络的构造器测试中，4–16 个线程总共只能构造约 67–95 个对象/秒。本机满负载的一次进程采样也看到 CPU 主要耗在 Python 适配器与驱动。所有整栈运行沿用客户端默认行为和原有数据库连接方式。原始计时在 `/tmp/seekdb-mm-rank/login-phases.log` 和 `/tmp/seekdb-mm-rank/client-constructor.log`。
+
+### AI worker 提交唤醒
+
+基线调度在一次提交后唤醒所有空闲 worker。单行更新时，多个 worker 往往选中同一个可领取任务。当前实现先唤醒一个 worker，该 worker 提交领取事务后，在模型调用前唤醒下一位。连续任务可以逐步占用全部 worker，关闭服务时仍广播唤醒所有线程。[AI worker 实现](../src/observer/omt/ob_ai_service.cpp)
+
+按基线、候选、候选、基线执行定向 SQL 测试，默认配置为 8 个 worker，Mock 的每个模型调用等待 20 ms。每次单行提交并等待派生结果 40 次，再将 64 行通过一条语句提交，重复四批。基线两次分别执行 639 次任务探测 SQL，候选两次为 120 和 125 次，均值下降约 80.8%。单行发布中位数由 28.07–28.82 ms 降到 27.23–27.65 ms。候选的 8 个批次均达到 8 个并发模型请求，最后一行就绪耗时为 244–394 ms。所有运行均核对派生值，任务表最终为空。原始记录在 `/tmp/seekdb-mm-rank/worker-dispatch.log`。
+
+### 完整驱动结果
+
+| 数据库二进制和启动配置 | 静态 QPS | 更新 QPS | 总分 | 静态 / 更新查询 P99 | 更新就绪 P99 | 结果文件 |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| `db4d38d43` 默认线程 | 55.65 | 55.65 | 111.30 | 1,031 / 1,036 ms | 953 ms | `/tmp/mm-stack-5vrngqt9/benchmark/summary.json` |
+| 精确范围候选加会话整数转换 | 57.45 | 49.35 | 106.80 | 976 / 1,167 ms | 1,016 ms | `/tmp/mm-stack-kcy4lppq/benchmark/summary.json` |
+| `db4d38d43`，SQL 网络线程 16 | 48.10 | 47.20 | 95.30 | 1,122 / 1,274 ms | 820 ms | `/tmp/mm-stack-n9jpmgk4/benchmark/summary.json` |
+| `db4d38d43`，`cpu_count=8`，SQL 网络线程 4 | 48.05 | 47.80 | 95.85 | 1,204 / 1,122 ms | 1,314 ms | `/tmp/mm-stack-p7zxtxw8/benchmark/summary.json` |
+| `db4d38d43` 默认线程复测 | 48.35 | 47.20 | 95.55 | 1,124 / 1,193 ms | 1,119 ms | `/tmp/mm-stack-crgq4v9v/benchmark/summary.json` |
+| `819b46a93` 默认线程复测 | 49.70 | 48.70 | 98.40 | 1,105 / 1,169 ms | 965 ms | `/tmp/mm-stack-uouekz66/benchmark/summary.json` |
+| `676bf020b` 精确范围候选复测 | 48.55 | 45.60 | 94.15 | 1,207 / 1,256 ms | 1,198 ms | `/tmp/mm-stack-yewaznz5/benchmark/summary.json` |
+| AI worker 候选 | 51.15 | 50.50 | 101.65 | 1,122 / 1,126 ms | 813 ms | `/tmp/mm-stack-u40p97x8/benchmark/summary.json` |
+| AI worker 候选冷却后复测 | 56.70 | 47.15 | 103.85 | 1,126 / 1,205 ms | 949 ms | `/tmp/mm-stack-vq4d95nc/benchmark/summary.json` |
+| `db4d38d43` 默认线程冷却后配对复测 | 54.55 | 47.00 | 101.55 | 1,047 / 1,151 ms | 1,149 ms | `/tmp/mm-stack-y_2fbgwl/benchmark/summary.json` |
+
+以上 10 次运行的静态和持续更新门槛全部通过。每次的 6 个质量检查点均通过，最差分桶 Recall@10 和 nDCG@10 为 1.00，每个更新窗口提交 10/10 次，查询错误及并发可见性违规为零。各次运行的三项场景 P99 均低于 1.32 秒。
+
+当前版本恢复 `db4d38d43` 的查询路径和默认线程配置，保留单点唤醒 AI worker 的改动。相邻配对中的总分由 101.55 升到 103.85，更新就绪 P99 由 1,149 ms 降到 949 ms。该对照开始前均冷却 30 秒，CPU 温度相差 0.75 °C。两次 AI worker 候选分别为 101.65 和 103.85 QPS，历史本机最高仍为 `819b46a93` 的 111.70 QPS。主键精确范围候选保存在本地历史提交 `676bf020b`，当前版本保留原结果和参数边界的 mysqltest。
+
+本轮选用的二进制 SHA-256 为 `c3b77f68e48eb1c676ee2e8021481db4c6d7b38faf354947ba64f3b3a36ca623`。正式机 24 核、48 GiB，数据规模和 Python 运行环境以正式测评为准，因此公开数据上的分数与 P99 只用于本机对照。
+
+### 最终二进制功能验收
+
+| 检查 | 结果 | 本机产物 |
+| --- | --- | --- |
+| 官方 `multimodal_search` | 8/8 | `/tmp/seekdb-mm-rank/qualify-official-results/seekdb_result.json` |
+| 向量索引和全文索引 | 26/26、15/15 | `/tmp/seekdb-mm-rank/qualify-indexes-results/seekdb_result.json` |
+| AI 列与 File SQL 定向 | 6/6 | `/tmp/seekdb-mm-rank/qualify-directed-results/seekdb_result.json` |
+| HNSW 预过滤、预编译 JSON、异步空图片 | 22 项 HNSW 对照与两项 SQL 探针通过 | `/tmp/seekdb-mm-rank/hnsw.jsonl` 和 `/tmp/seekdb-mm-rank/extra-probes.log` |
+| 原生 Rust JSON | 121/121 | `build/testlogs/rust/json/test/test.log` |
+| 实际 SIGKILL 后恢复 | 待处理任务从持久化目录恢复。运行中任务在原租约到期后以相同请求 ID 和新租约被领取，两次模型调用相隔 300.055 秒。迟到的旧代响应被丢弃，恢复结果可经 HNSW 召回，任务表排空。 | `/tmp/seekdb-ai-restart-result-i9uehkei/evidence.jsonl` |

@@ -53,6 +53,21 @@
       "id": "P10",
       "source": "用户原始消息",
       "content": "继续进行优化，数据库大一点也没事，我希望你有突破性的提升策略，使当前性能继续进行大幅度提升，慢慢来细致一点，也可参考github上有没有什么比你现在更好的方案寻求一些新的思路也行，最后最关键的一定要通过本地的所有测评"
+    },
+    {
+      "id": "P11",
+      "source": "用户原始消息",
+      "content": "我注意到测试文档说两项吞吐成绩和就是最终成绩，那目前本地是多少"
+    },
+    {
+      "id": "P12",
+      "source": "用户原始消息",
+      "content": "最终目的一定是个分数要高，因为是按这个分数进行性能的排名，继续寻找提高的方案，越高越好"
+    },
+    {
+      "id": "P13",
+      "source": "用户原始消息",
+      "content": "现在又得知p99最高在30秒左右，超过可能会直接没分"
     }
   ],
   "referenced_inputs": [
@@ -644,6 +659,142 @@
       "timestamp": "2026-12-05T03:47:41.781Z",
       "content": "修正后的二进制通过了新增边界用例、官方 8 项功能测试，以及静态和持续更新两种性能场景，总吞吐为 103.05 QPS。现在用这份最终二进制复核原生吞吐和相关回归，确保最终报告对应实际留下的版本。",
       "note": "主 Agent 可见回复"
+    },
+    {
+      "id": "C071",
+      "role": "assistant",
+      "prompt_ref": "P10",
+      "timestamp": "2026-12-05T03:50:16.032Z",
+      "content": "这轮把 **8 连接的原生 SQL 吞吐提升了 55.6%**，从 902 到 1,404 查询/秒。官方本地整栈测评全部通过，最终版得分 **103.05 QPS**，仍低于本轮两次基线的 105.05 和 106.55 QPS。提升已在数据库执行层复现，整栈成绩仍有差距。\n\n优化器对足够小的主键范围直接计算向量距离并执行精确 TopN，省去向量 ID 映射和回表。大范围查询和显式索引提示继续走向量索引。单向量查询中位耗时下降 **46.3%**，图文联合下降 **50.9%**，128 条固定查询的完整结果一致。方案参考了开源数据库对选择性过滤的处理。[pgvector 过滤策略](https://github.com/pgvector/pgvector#filtering) · [Qdrant 查询规划](https://github.com/qdrant/landing_page/blob/master/qdrant-landing/content/documentation/search/search.md#query-planning)\n\n最终二进制通过官方 **8/8** 项功能测试、静态与持续更新两种性能场景，以及 **6/6** 项定向回归。最差分桶 Recall@10 和 nDCG@10 均为 **1.00**，2,977 次可见性审计零违规。官方 24 核、48 GiB 环境尚未实测。\n\n代码已保存在本地提交 `676bf020b2ffcbc40523b101a5a0f72d84d6418f`，未推送远端。[项目文档与完整对照](/home/aln/桌面/seekdb-answer/docs/competition-final.md:169)",
+      "note": "主 Agent 可见回复"
+    },
+    {
+      "id": "C072",
+      "role": "user",
+      "prompt_ref": "P11",
+      "timestamp": "2026-12-05T03:53:56.929Z",
+      "content": "我注意到测试文档说两项吞吐成绩和就是最终成绩，那目前本地是多少",
+      "note": "用户原始消息"
+    },
+    {
+      "id": "C073",
+      "role": "assistant",
+      "prompt_ref": "P11",
+      "timestamp": "2026-12-05T03:54:12.626Z",
+      "content": "当前版本的本地成绩是 **103.05 QPS**，由静态检索 **55.20 QPS** 和持续更新 **47.85 QPS** 相加得出。两个场景均通过本地测评。\n\n上一版本两次本地成绩为 **105.05** 和 **106.55 QPS**，所以目前本地最高实测成绩是 **106.55 QPS**。 [完整成绩对照](/home/aln/桌面/seekdb-answer/docs/competition-final.md:169)",
+      "note": "主 Agent 可见回复"
+    },
+    {
+      "id": "C074",
+      "role": "user",
+      "prompt_ref": "P12",
+      "timestamp": "2026-12-05T03:57:22.743Z",
+      "content": "最终目的一定是个分数要高，因为是按这个分数进行性能的排名，继续寻找提高的方案，越高越好",
+      "note": "用户原始消息"
+    },
+    {
+      "id": "C075",
+      "role": "assistant",
+      "prompt_ref": "P12",
+      "timestamp": "2026-12-05T03:57:43.515Z",
+      "content": "我会把官方驱动的「静态 QPS + 持续更新 QPS」作为这轮优化的判断标准。先查清整栈开销，再用未修改的驱动做同机对照。只有两项都通过门槛、总分有可复测收益的改动，才会作为新的推荐版本。",
+      "note": "主 Agent 可见回复"
+    },
+    {
+      "id": "C076",
+      "role": "assistant",
+      "prompt_ref": "P12",
+      "timestamp": "2026-12-05T04:08:20.536Z",
+      "content": "用上一轮整栈更快的版本做新基线，这次跑到了 **111.30 QPS**。网络线程数的初筛没有显示出明确收益。我正在分段测量登录、会话设置、快照和搜索，因为官方适配器每次请求都会新建数据库连接，这部分没有计入上轮的长连接对照。",
+      "note": "主 Agent 可见回复"
+    },
+    {
+      "id": "C077",
+      "role": "assistant",
+      "prompt_ref": "P12",
+      "timestamp": "2026-12-05T04:14:27.065Z",
+      "content": "分段计时显示，本机环境里，PyMySQL 每次新建连接对象时构建 TLS 上下文就要约 14 ms。数据库问候、认证和会话设置合计约 1 ms。会话转换优化首轮总分是 **106.80**，低于刚测的基线 **111.30**。我会继续用原版驱动对照线程配置和历史最高分版本。",
+      "note": "主 Agent 可见回复"
+    },
+    {
+      "id": "C078",
+      "role": "assistant",
+      "prompt_ref": "P12",
+      "timestamp": "2026-12-05T04:18:04.457Z",
+      "content": "SQL 网络线程调到 16 后，两项都通过，总分是 **95.30**。我还在测一个更新侧候选。提交后先唤醒一个 AI worker，领取任务后再唤醒下一位，借此减少少量更新时多个 worker 争抢同一任务的开销。批量积压和重启恢复也会随候选验证。",
+      "note": "主 Agent 可见回复"
+    },
+    {
+      "id": "C079",
+      "role": "user",
+      "prompt_ref": "P13",
+      "timestamp": "2026-12-05T04:21:28.972Z",
+      "content": "现在又得知p99最高在30秒左右，超过可能会直接没分",
+      "note": "用户原始消息"
+    },
+    {
+      "id": "C080",
+      "role": "assistant",
+      "prompt_ref": "P13",
+      "timestamp": "2026-12-05T04:21:35.711Z",
+      "content": "我会把约 **30 秒 P99** 当作正式评测的淘汰线，比较总分时也逐轮核对静态查询 P99、更新查询 P99 和向量就绪 P99。目前本机完整对照的这三项都在约 **0.8–1.4 秒**。正式数据更大，仍要关注高并发下的尾部积压。",
+      "note": "主 Agent 可见回复"
+    },
+    {
+      "id": "C081",
+      "role": "assistant",
+      "prompt_ref": "P13",
+      "timestamp": "2026-12-05T04:26:34.814Z",
+      "content": "公开清单已确认，**30,000 ms** 的硬门槛用于更新向量就绪 P99，查询 P99 也会记录。默认线程同一二进制两次跑出 **111.30** 和 **95.55**，说明本机波动足以盖过几分的差距。我会结合复测分数和尾延迟选版本。",
+      "note": "主 Agent 可见回复"
+    },
+    {
+      "id": "C082",
+      "role": "assistant",
+      "prompt_ref": "P13",
+      "timestamp": "2026-12-05T04:29:43.544Z",
+      "content": "上一轮的精确范围 TopN 复测得到 **94.15**，更新查询 P99 为 **1.26 秒**。它在长连接 SQL 测试里的优势没有转化为本机排名收益，当前先恢复较稳的查询路径。AI worker 候选正在按这个路径编译。",
+      "note": "主 Agent 可见回复"
+    },
+    {
+      "id": "C083",
+      "role": "assistant",
+      "prompt_ref": "P13",
+      "timestamp": "2026-12-05T04:33:32.185Z",
+      "content": "AI worker 候选首轮两项通过，总分 **101.65**，向量就绪 P99 为 **0.81 秒**。它高于最近一次同配置基线的 95.55，仍在基线波动范围内。我会再跑一组交替对照，确认收益能否复现。",
+      "note": "主 Agent 可见回复"
+    },
+    {
+      "id": "C084",
+      "role": "assistant",
+      "prompt_ref": "P13",
+      "timestamp": "2026-12-05T04:37:44.176Z",
+      "content": "定向测试中，40 次单行更新触发的任务探测 SQL 从 **639 次**降到 **120–125 次**。64 行批量提交仍能用满 8 个 worker。候选第二轮总分为 **103.85**，三个 P99 都低于 **1.21 秒**，默认基线的配对复测正在进行。",
+      "note": "主 Agent 可见回复"
+    },
+    {
+      "id": "C085",
+      "role": "assistant",
+      "prompt_ref": "P13",
+      "timestamp": "2026-12-05T04:41:42.755Z",
+      "content": "配对复测中，AI worker 版本拿到 **103.85**，默认基线是 **101.55**。更新就绪 P99 从 **1.15 秒**降到 **0.95 秒**。我已选这版进入最终验收，正在用同一二进制重跑功能、索引和真实进程重启测试。",
+      "note": "主 Agent 可见回复"
+    },
+    {
+      "id": "C086",
+      "role": "assistant",
+      "prompt_ref": "P13",
+      "timestamp": "2026-12-05T04:44:46.937Z",
+      "content": "本轮 10 次整栈运行的场景 P99 都低于 **1.32 秒**。最终版的官方功能用例已通过 **8/8**，索引回归还在跑。真实重启后，待处理任务已经恢复发布，测试正在等待崩溃时仍在运行的任务按原租约到期。",
+      "note": "主 Agent 可见回复"
+    },
+    {
+      "id": "C087",
+      "role": "assistant",
+      "prompt_ref": "P13",
+      "timestamp": "2026-12-05T04:50:22.130Z",
+      "content": "真实重启测试已通过。运行中任务在原租约到期后，用同一个请求 ID 和新租约重新领取，旧代响应没有覆盖新值，恢复的向量能由 HNSW 检索到。向量参数和 `LIMIT 0` 的边界用例也已通过。",
+      "note": "主 Agent 可见回复"
     }
   ],
   "experiments": [
@@ -1187,6 +1338,51 @@
       "context": "最终二进制 SHA-256 f17faec69d25426542ffb6b02b4b9c94edc3362a08eaf4ceeceb6b382db15bd9。",
       "exit_code": 0,
       "evidence": "/tmp/seekdb-mm-breakthrough/final-limit-paired-direct.log 与 /tmp/seekdb-mm-breakthrough/final-limit-concurrent.log"
+    },
+    {
+      "id": "E34",
+      "name": "新建连接的端到端分段与会话优化对照",
+      "command": "python /tmp/seekdb-mm-rank/connection-replay.py && python /tmp/seekdb-mm-rank/login-phase-stack.py",
+      "output": "本机 PyMySQL 1.2.4 在发起网络连接前构建 TLS 上下文，单次约 13.6 ms。基线服务端问候、认证和字符集设置分别为约 0.07、0.36 和 0.16 ms。8 客户端每次新建连接时，两次整数快速转换候选为 241.79 / 240.79 QPS，两次原路径为 242.25 / 244.23 QPS。",
+      "context": "分段计时保留原始 SQL 和事务快照流程。TLS 上下文独立计时不打开网络连接。完整驱动沿用原客户端配置。",
+      "exit_code": 0,
+      "evidence": "/tmp/seekdb-mm-rank/connection-replay.log、/tmp/seekdb-mm-rank/login-phases.log、/tmp/seekdb-mm-rank/client-constructor.log"
+    },
+    {
+      "id": "E35",
+      "name": "按总 QPS 与 P99 核对的公开整栈复测",
+      "command": "python tests/performance/multimodal_search/run_throughput_stack.py",
+      "output": "默认基线冷却后配对复测 54.55+47.00=101.55 QPS，三个 P99 分别为 1047/1151/1149 ms。默认基线复测 48.35+47.20=95.55 QPS，三个 P99 分别为 1124/1193/1119 ms。默认基线首测 55.65+55.65=111.30 QPS，三个 P99 分别为 1031/1036/953 ms。8 核配置与 4 SQL 网络线程 48.05+47.80=95.85 QPS，三个 P99 分别为 1204/1122/1314 ms。16 SQL 网络线程 48.10+47.20=95.30 QPS，三个 P99 分别为 1122/1274/820 ms。首轮功能基线复测 49.70+48.70=98.40 QPS，三个 P99 分别为 1105/1169/965 ms。主键精确范围复测 48.55+45.60=94.15 QPS，三个 P99 分别为 1207/1256/1198 ms。主键精确范围加会话整数转换 57.45+49.35=106.80 QPS，三个 P99 分别为 976/1167/1016 ms。AI worker 单点唤醒冷却后复测 56.70+47.15=103.85 QPS，三个 P99 分别为 1126/1205/949 ms。AI worker 单点唤醒 51.15+50.50=101.65 QPS，三个 P99 分别为 1122/1126/813 ms。",
+      "context": "每次均使用原始公开数据、驱动、适配器和测试判定。两场景均通过，6 个检查点全部通过，最差分桶 Recall@10 和 nDCG@10 为 1.00，每个更新窗口提交 10/10 次，查询错误和并发可见性违规均为 0。复核静态查询、更新查询、向量就绪三个 P99 是否都低于用户提示的 30 秒量级。",
+      "exit_code": 0,
+      "evidence": "/tmp/mm-stack-y_2fbgwl/benchmark/summary.json 和 /tmp/mm-stack-crgq4v9v/benchmark/summary.json 和 /tmp/mm-stack-5vrngqt9/benchmark/summary.json 和 /tmp/mm-stack-p7zxtxw8/benchmark/summary.json 和 /tmp/mm-stack-n9jpmgk4/benchmark/summary.json 和 /tmp/mm-stack-uouekz66/benchmark/summary.json 和 /tmp/mm-stack-yewaznz5/benchmark/summary.json 和 /tmp/mm-stack-kcy4lppq/benchmark/summary.json 和 /tmp/mm-stack-vq4d95nc/benchmark/summary.json 和 /tmp/mm-stack-u40p97x8/benchmark/summary.json"
+    },
+    {
+      "id": "E36",
+      "name": "AI worker 提交唤醒与批量积压对照",
+      "command": "python /tmp/seekdb-mm-rank/worker-dispatch.py",
+      "output": "{\"variant\": \"base\", \"single_count\": 40, \"metadata_probes\": 639, \"single_p50_ms\": 28.821606998462812, \"bulk_rows_per_batch\": 64, \"bulk_latency_ms\": [249.99495000156458, 238.7538629991468, 239.7884960009833, 239.8365620028926], \"peak_model_requests\": [8, 8, 8, 8], \"remaining_tasks\": 0}\n{\"variant\": \"wake\", \"single_count\": 40, \"metadata_probes\": 120, \"single_p50_ms\": 27.23170500030392, \"bulk_rows_per_batch\": 64, \"bulk_latency_ms\": [246.99221400078386, 244.25423499997123, 351.7606479981623, 361.1583649981185], \"peak_model_requests\": [8, 8, 8, 8], \"remaining_tasks\": 0}\n{\"variant\": \"wake\", \"single_count\": 40, \"metadata_probes\": 125, \"single_p50_ms\": 27.64624100200308, \"bulk_rows_per_batch\": 64, \"bulk_latency_ms\": [253.6246170020604, 245.48899599903962, 367.4094030029664, 394.0900529996725], \"peak_model_requests\": [8, 8, 8, 8], \"remaining_tasks\": 0}\n{\"variant\": \"base\", \"single_count\": 40, \"metadata_probes\": 639, \"single_p50_ms\": 28.066466498785303, \"bulk_rows_per_batch\": 64, \"bulk_latency_ms\": [257.5769199975184, 251.13970000165864, 358.7720459981938, 386.3203360015177], \"peak_model_requests\": [7, 7, 7, 5], \"remaining_tasks\": 0}",
+      "context": "同版本基线和单点唤醒候选交替启动。每次单独发布 40 行，再从一个提交发布 64 行，重复 4 批。Mock 每次调用等待 20 ms，并核对派生值、模型请求并发数与最终任务表。",
+      "exit_code": 0,
+      "evidence": "/tmp/seekdb-mm-rank/worker-dispatch.log"
+    },
+    {
+      "id": "E37",
+      "name": "排名工作树所选二进制的功能复验",
+      "command": "sh /tmp/seekdb-mm-rank/qualify.sh wake",
+      "output": "官方多模态 8/8，向量和全文索引 41/41，定向 AI 列及 File SQL 6/6。",
+      "context": "各套件均使用所选数据库二进制，保留向量参数与 LIMIT 边界回归。",
+      "exit_code": 0,
+      "evidence": "/tmp/seekdb-mm-rank/qualify-official-results/seekdb_result.json、/tmp/seekdb-mm-rank/qualify-indexes-results/seekdb_result.json、/tmp/seekdb-mm-rank/qualify-directed-results/seekdb_result.json"
+    },
+    {
+      "id": "E38",
+      "name": "单点唤醒版本真实 SIGKILL 和租约恢复",
+      "command": "sh /tmp/seekdb-mm-rank/recovery-wake.sh",
+      "output": "被杀进程的待处理任务重启后发布。运行中任务在原租约到期后以相同请求 ID 和新租约重新领取，两次调用相隔 300.055 秒。迟到的旧代响应被丢弃，HNSW 召回恢复的向量，任务表最终排空。",
+      "context": "同一选定二进制，单 worker 本地 Mock。等待实际租约到期，保留原任务表与业务表。",
+      "exit_code": 0,
+      "evidence": "/tmp/seekdb-ai-restart-result-i9uehkei/evidence.jsonl"
     }
   ]
 }

@@ -959,7 +959,8 @@ int writeback_ai_task_group(observer::ObInnerSQLConnection &conn,
 }
 
 int process_one_ai_task(bool &did_work,
-                        int64_t &next_wait_us)
+                        int64_t &next_wait_us,
+                        share::IAIColumnTaskNotifier &notifier)
 {
   int ret = OB_SUCCESS;
   schema::ObSchemaGetterGuard schema_guard;
@@ -1034,6 +1035,10 @@ int process_one_ai_task(bool &did_work,
              && OB_FAIL(claim_ai_task_group(
                     *conn, table_id, request_hex, lease_hex, claimed))) {
     LOG_WARN("failed to claim AI task group", K(ret), K(table_id));
+  }
+  if (OB_SUCC(ret) && claimed) {
+    // Let another worker claim the next group while this one calls the model.
+    notifier.wakeup();
   }
   if (OB_SUCC(ret) && claimed && !stale) {
     did_work = true;
@@ -1205,7 +1210,8 @@ int ObAiService::start()
 void ObAiService::stop()
 {
   ObThreadPool::stop();
-  wakeup();
+  ObThreadCondGuard guard(worker_cond_);
+  worker_cond_.broadcast();
 }
 
 void ObAiService::wait()
@@ -1245,7 +1251,7 @@ void ObAiService::wakeup()
 {
   ObThreadCondGuard guard(worker_cond_);
   wakeup_pending_ = true;
-  worker_cond_.broadcast();
+  worker_cond_.signal();
 }
 
 void ObAiService::wait_for_work_(const int64_t wait_us)
@@ -1265,7 +1271,7 @@ int ObAiService::process_one_round_(bool &did_work, int64_t &next_wait_us)
   if (OB_ISNULL(GCTX.schema_service_)) {
     ret = OB_NOT_INIT;
     LOG_WARN("schema service is null for AI worker", K(ret));
-  } else if (OB_FAIL(process_one_ai_task(did_work, next_wait_us))) {
+  } else if (OB_FAIL(process_one_ai_task(did_work, next_wait_us, *this))) {
     LOG_WARN("failed to process centralized AI task", K(ret));
   }
   return ret;
