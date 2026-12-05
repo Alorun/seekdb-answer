@@ -816,31 +816,63 @@ int update_ai_results(observer::ObInnerSQLConnection &conn,
   return ret;
 }
 
-// Lock the persisted definition in the writeback transaction. A concurrent
-// redefinition updates this same row, so its commit orders publication.
-int lock_ai_definition(observer::ObInnerSQLConnection &conn,
-                       const schema::ObAIColumnSchema &definition, bool &current)
+// Lock the persisted definitions together in the writeback transaction.
+// A concurrent redefinition updates these same rows and orders publication.
+int lock_ai_definitions(observer::ObInnerSQLConnection &conn,
+                        const uint64_t table_id,
+                        const ObIArray<ObAIWorkerTaskResult> &tasks,
+                        ObIArray<const ObAIWorkerTaskResult *> &current)
 {
   int ret = OB_SUCCESS;
   ObSqlString sql;
-  ObISQLClient::ReadResult rows;
-  sqlclient::ObMySQLResult *result = nullptr;
-  int64_t version = 0;
-  current = false;
-  if (OB_FAIL(sql.assign_fmt("SELECT spec_version FROM oceanbase.%s WHERE table_id = %lu"
-                             " AND column_id = %lu FOR UPDATE", OB_ALL_AI_COLUMN_TNAME,
-                             schema::ObSchemaUtils::get_extract_schema_id(definition.get_table_id()),
-                             definition.get_column_id()))) {
-  } else if (OB_FAIL(conn.execute_read(sql.string(), rows))) {
-  } else if (OB_ISNULL(result = rows.get_result())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(result->next())) {
-    if (OB_ITER_END == ret) {
-      ret = OB_SUCCESS;
+  bool has_columns = false;
+  for (int64_t i = 0; OB_SUCC(ret) && i < tasks.count(); ++i) {
+    const ObAIWorkerTaskResult &task = tasks.at(i);
+    if (task.stale_) {
+      continue;
     }
-  } else if (OB_FAIL(result->get_int("spec_version", version))) {
-  } else {
-    current = version == definition.get_spec_version();
+    if (!has_columns) {
+      OZ(sql.assign_fmt("SELECT column_id, spec_version FROM oceanbase.%s"
+                        " WHERE table_id = %lu AND column_id IN (",
+                        OB_ALL_AI_COLUMN_TNAME, schema::ObSchemaUtils::get_extract_schema_id(table_id)));
+    }
+    OZ(sql.append_fmt("%s%lu", has_columns ? ", " : "", task.column_id_));
+    has_columns = true;
+  }
+  if (OB_SUCC(ret) && has_columns) {
+    ObISQLClient::ReadResult rows;
+    sqlclient::ObMySQLResult *result = nullptr;
+    if (OB_FAIL(sql.append(") ORDER BY column_id FOR UPDATE"))) {
+    } else if (OB_FAIL(conn.execute_read(sql.string(), rows))) {
+    } else if (OB_ISNULL(result = rows.get_result())) {
+      ret = OB_ERR_UNEXPECTED;
+    } else {
+      // The claimed tasks and the locked definitions are both ordered by column ID.
+      int64_t task_idx = 0;
+      int next_ret = OB_SUCCESS;
+      while (OB_SUCC(ret) && OB_SUCCESS == (next_ret = result->next())) {
+        int64_t column_id = 0;
+        int64_t version = 0;
+        if (OB_FAIL(result->get_int("column_id", column_id))) {
+        } else if (OB_FAIL(result->get_int("spec_version", version))) {
+        } else {
+          const uint64_t id = static_cast<uint64_t>(column_id);
+          while (task_idx < tasks.count() && tasks.at(task_idx).column_id_ < id) {
+            ++task_idx;
+          }
+          if (OB_UNLIKELY(task_idx >= tasks.count() || tasks.at(task_idx).column_id_ != id
+                          || tasks.at(task_idx).stale_)) {
+            ret = OB_ERR_UNEXPECTED;
+          } else if (version == tasks.at(task_idx).schema_->get_spec_version()) {
+            ret = current.push_back(&tasks.at(task_idx));
+          }
+          ++task_idx;
+        }
+      }
+      if (OB_SUCC(ret) && OB_ITER_END != next_ret) {
+        ret = next_ret;
+      }
+    }
   }
   return ret;
 }
@@ -887,13 +919,8 @@ int writeback_ai_task_group(observer::ObInnerSQLConnection &conn,
     LOG_WARN("failed to start AI writeback transaction", K(ret));
   } else {
     ObSEArray<const ObAIWorkerTaskResult *, 4> current;
-    for (int64_t i = 0; OB_SUCC(ret) && i < tasks.count(); ++i) {
-      const ObAIWorkerTaskResult &task = tasks.at(i);
-      bool active = false;
-      if (!task.stale_ && OB_FAIL(lock_ai_definition(conn, *task.schema_, active))) {
-        LOG_WARN("failed to lock AI definition", K(ret), K(task.column_id_));
-      } else if (active && OB_FAIL(current.push_back(&task))) {
-      }
+    if (OB_FAIL(lock_ai_definitions(conn, table_id, tasks, current))) {
+      LOG_WARN("failed to lock AI definitions", K(ret), K(table_id));
     }
     conn.get_session().set_table_name_hidden(false);
     if (OB_SUCC(ret) && !current.empty()

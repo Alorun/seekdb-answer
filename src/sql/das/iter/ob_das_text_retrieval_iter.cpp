@@ -79,7 +79,6 @@ int ObDASTextRetrievalIter::set_query_token(const ObString &query_token)
 int ObDASTextRetrievalIter::set_query_token_and_rangekey(const ObString &query_token, const common::ObIArray<ObDocIdExt> &doc_id, const int64_t &batch_size)
 {
   int ret = OB_SUCCESS;
-  ObNewRange inv_idx_scan_range;
   ObNewRange inv_idx_agg_scan_range;
   if (OB_FAIL(check_inv_idx_scan_and_agg_param())) {
   } else {
@@ -90,14 +89,9 @@ int ObDASTextRetrievalIter::set_query_token_and_rangekey(const ObString &query_t
         group_id = exprs->at(i)->locate_expr_datum(*eval_ctx_).get_int();
       }
     }
-    int64_t group_idx = ObNewRange::get_group_idx(group_id);
-    for (int64_t i = 0; OB_SUCC(ret) && i < batch_size; ++i) {
-      if (OB_FAIL(gen_inv_idx_scan_range(query_token, doc_id.at(i), inv_idx_scan_range))) {
-      } else if (FALSE_IT(inv_idx_scan_range.group_idx_ = group_idx)) {
-      } else if (OB_FAIL(add_rowkey_range_key(inv_idx_scan_range))) {
-      }
-    }
-    if (OB_SUCC(ret) && need_inv_idx_agg_ && (!inv_idx_agg_evaluated_ || need_inv_idx_agg_reset_)) {
+    if (OB_FAIL(add_inv_idx_point_ranges(query_token, doc_id, batch_size,
+                                        ObNewRange::get_group_idx(group_id)))) {
+    } else if (need_inv_idx_agg_ && (!inv_idx_agg_evaluated_ || need_inv_idx_agg_reset_)) {
       if (OB_FAIL(gen_default_inv_idx_scan_range(query_token, inv_idx_agg_scan_range))) {
       } else if (OB_FAIL(add_agg_rang_key(inv_idx_agg_scan_range))) {
       }
@@ -537,28 +531,43 @@ int ObDASTextRetrievalIter::gen_default_inv_idx_scan_range(const ObString &query
   return ret;
 }
 
-int ObDASTextRetrievalIter::gen_inv_idx_scan_range(const ObString &query_token, const ObDocIdExt &doc_id, ObNewRange &scan_range)
+int ObDASTextRetrievalIter::add_inv_idx_point_ranges(const ObString &query_token,
+                                                    const ObIArray<ObDocIdExt> &doc_ids,
+                                                    const int64_t batch_size,
+                                                    const int64_t group_idx)
 {
   int ret = OB_SUCCESS;
-  void *buf = nullptr;
-  ObObj *obj_ptr = nullptr;
-  common::ObArenaAllocator &ctx_alloc = mem_context_->get_arena_allocator();
-  constexpr int64_t obj_cnt = INV_IDX_ROWKEY_COL_CNT;
-  ObObj tmp_obj;
-  tmp_obj.set_string(ObVarcharType, query_token);
-  // We need to ensure collation type / level between query text and token column is compatible
-  tmp_obj.set_meta_type(ir_ctdef_->search_text_->obj_meta_);
-
-  if (OB_ISNULL(buf = ctx_alloc.alloc(sizeof(ObObj) * obj_cnt))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (OB_ISNULL(obj_ptr = new (buf) ObObj[obj_cnt])) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(ob_write_obj(ctx_alloc, tmp_obj, obj_ptr[0]))) {
-  } else if (OB_FAIL(doc_id.get_datum().to_obj(obj_ptr[1], ir_ctdef_->inv_scan_domain_id_col_->obj_meta_))) {
-  } else {
-    ObRowkey row_key(obj_ptr, obj_cnt);
-    common::ObTableID inv_table_id = ir_ctdef_->get_inv_idx_scan_ctdef()->ref_table_id_;
-    if (OB_FAIL(scan_range.build_range(inv_table_id, row_key))) {
+  if (OB_UNLIKELY(batch_size < 0 || batch_size > doc_ids.count())) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (batch_size > 0) {
+    ObArenaAllocator &allocator = mem_context_->get_arena_allocator();
+    const int64_t obj_count = batch_size * INV_IDX_ROWKEY_COL_CNT;
+    ObObj token;
+    ObObj owned_token;
+    token.set_string(ObVarcharType, query_token);
+    token.set_meta_type(ir_ctdef_->search_text_->obj_meta_);
+    void *buffer = nullptr;
+    if (OB_FAIL(inv_idx_scan_param_.key_ranges_.reserve(
+              inv_idx_scan_param_.key_ranges_.count() + batch_size))) {
+    } else if (OB_FAIL(ob_write_obj(allocator, token, owned_token))) {
+    } else if (OB_ISNULL(buffer = allocator.alloc(sizeof(ObObj) * obj_count))) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+    } else {
+      ObObj *keys = new (buffer) ObObj[obj_count];
+      const auto table_id = ir_ctdef_->get_inv_idx_scan_ctdef()->ref_table_id_;
+      const auto &doc_id_meta = ir_ctdef_->inv_scan_domain_id_col_->obj_meta_;
+      // All ranges in this batch retain the same arena-owned token bytes.
+      for (int64_t i = 0; OB_SUCC(ret) && i < batch_size; ++i) {
+        ObObj *key = keys + i * INV_IDX_ROWKEY_COL_CNT;
+        key[0] = owned_token;
+        ObNewRange range;
+        if (OB_FAIL(doc_ids.at(i).get_datum().to_obj(key[1], doc_id_meta))) {
+        } else if (OB_FAIL(range.build_range(table_id, ObRowkey(key, INV_IDX_ROWKEY_COL_CNT)))) {
+        } else {
+          range.group_idx_ = group_idx;
+          ret = add_rowkey_range_key(range);
+        }
+      }
     }
   }
   return ret;
