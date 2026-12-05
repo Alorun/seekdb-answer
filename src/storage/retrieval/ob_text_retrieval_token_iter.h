@@ -79,6 +79,10 @@ public:
   virtual int update_scan_param(const ObString &token, common::ObArenaAllocator &allocator);
 public:
   sql::ObBitVector *get_skip() { return skip_; }
+  // Whether the relevance expr has already been batch evaluated for the current
+  // in-flight batch (i.e. get_next_batch() succeeded after batch_eval_relevance_expr()).
+  // Callers can use it to avoid a redundant eval_batch() over the same batch.
+  bool is_batch_relevance_evaluated() const { return batch_relevance_evaluated_; }
   int get_token_doc_cnt(int64_t &token_doc_cnt) const;
   double get_max_token_relevance() const { return max_token_relevance_; }
 private:
@@ -115,6 +119,7 @@ private:
   ObDocIdExt advance_doc_id_;
   bool token_doc_cnt_calculated_;
   bool inv_idx_agg_cache_mode_;
+  bool batch_relevance_evaluated_;
   bool is_inited_;
   DISALLOW_COPY_AND_ASSIGN(ObTextRetrievalTokenIter);
 };

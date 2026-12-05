@@ -831,6 +831,12 @@ protected:
                                 double row_count,
                                 double &cost);
 
+  // estimate the cost of one full-text index (inverted index) scan; the base table
+  // projection and the residual predicates are priced separately with calibrated costs
+  int cost_fulltext_index_scan(const ObCostTableScanInfo &est_cost_info,
+                               double row_count,
+                               double &cost);
+
   int cost_row_store_index_back(const ObCostTableScanInfo &est_cost_info,
                                 double row_count,
                                 double limit_count,

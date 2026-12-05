@@ -63,6 +63,7 @@ void ObTransformerCtx::reset()
   is_groupby_placement_enabled_ = true;
   is_force_inline_ = false;
   is_force_materialize_ = false;
+  is_cte_inline_only_ = false;
   push_down_filters_.reset();
   iteration_level_ = 0;
   cbqt_policy_ = TransPolicy::DISABLE_TRANS;

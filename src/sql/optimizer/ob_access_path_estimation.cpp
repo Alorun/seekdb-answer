@@ -19,12 +19,99 @@
 #include "sql/optimizer/ob_storage_estimator.h"
 #include "sql/engine/table/ob_table_scan_op.h"
 #include "sql/optimizer/ob_sel_estimator.h"
+#include "sql/rewrite/ob_transform_utils.h"
 namespace oceanbase {
 using namespace share::schema;
 using namespace share;
 namespace sql {
 static const int64_t SPATIAL_ROWKEY_MIN_NUM = 3;
 ERRSIM_POINT_DEF(EN_THROW_DS_ERROR, "Throw dynamic sampling error");
+
+/*
+ * Get the row count upper bound introduced by `ORDER BY distance APPROXIMATE LIMIT K`.
+ * When the approximate topk limit is pushed down into the vector index scan, the scan
+ * can emit at most `K + offset` rows. Return -1 when there is no such pushed limit or
+ * when the limit can not be decided; the caller then keeps the original estimate.
+ */
+static int get_vec_approx_limit_row_count(ObOptimizerContext &ctx,
+                                          const ObDMLStmt *stmt,
+                                          int64_t &limit_row_count)
+{
+  int ret = OB_SUCCESS;
+  limit_row_count = -1;
+  if (OB_ISNULL(stmt) || OB_ISNULL(ctx.get_params()) || OB_ISNULL(ctx.get_exec_ctx())) {
+    // can not evaluate the limit under this context
+  } else if (!stmt->has_vec_approx() || !stmt->has_limit() || stmt->is_calc_found_rows() ||
+             NULL == stmt->get_limit_expr() || NULL != stmt->get_limit_percent_expr()) {
+    // no vector approximate topk limit is pushed down
+  } else if (!stmt->get_limit_expr()->is_static_scalar_const_expr() ||
+             (NULL != stmt->get_offset_expr() &&
+              !stmt->get_offset_expr()->is_static_scalar_const_expr())) {
+    // the limit is not a static constant, the upper bound is unknown
+  } else {
+    int64_t limit_count = 0;
+    int64_t offset_count = 0;
+    bool limit_is_null = false;
+    bool offset_is_null = false;
+    if (OB_SUCCESS != ObTransformUtils::get_limit_value(stmt->get_limit_expr(),
+                                                        ctx.get_params(),
+                                                        ctx.get_exec_ctx(),
+                                                        &ctx.get_allocator(),
+                                                        limit_count,
+                                                        limit_is_null)) {
+      // unexpected non-evaluable limit, keep the original estimate
+    } else if (limit_is_null) {
+      limit_row_count = 0;
+    } else if (NULL != stmt->get_offset_expr() &&
+               OB_SUCCESS != ObTransformUtils::get_limit_value(stmt->get_offset_expr(),
+                                                               ctx.get_params(),
+                                                               ctx.get_exec_ctx(),
+                                                               &ctx.get_allocator(),
+                                                               offset_count,
+                                                               offset_is_null)) {
+      // unexpected non-evaluable offset, keep the original estimate
+    } else if (offset_is_null) {
+      limit_row_count = 0;
+    } else if (limit_count > INT64_MAX - offset_count) {
+      // overflow, keep the original estimate
+    } else {
+      limit_row_count = limit_count + offset_count;
+    }
+  }
+  return ret;
+}
+
+/*
+ * The approximate topk limit is carried by the logical table scan operator's vector
+ * index info instead of the AccessPath, so a vector index scan path keeps the
+ * pre-limit row count after estimation. Cap its output row count to `K + offset`,
+ * otherwise upper operators (such as a following outer join) are estimated from the
+ * pre-limit row count and may choose a hash join with a full table scan.
+ */
+static int cap_vec_index_scan_row_count(ObOptimizerContext &ctx,
+                                        common::ObIArray<AccessPath *> &paths)
+{
+  int ret = OB_SUCCESS;
+  for (int64_t i = 0; OB_SUCC(ret) && i < paths.count(); ++i) {
+    AccessPath *path = paths.at(i);
+    const ObDMLStmt *stmt = NULL;
+    int64_t limit_row_count = -1;
+    if (OB_ISNULL(path)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (!path->vec_idx_info_.has_vec_index()) {
+      // not a vector index scan
+    } else if (OB_ISNULL(path->parent_) || OB_ISNULL(path->parent_->get_plan()) ||
+               OB_ISNULL(stmt = path->parent_->get_plan()->get_stmt())) {
+      // can not get the statement, keep the original estimate
+    } else if (OB_FAIL(get_vec_approx_limit_row_count(ctx, stmt, limit_row_count))) {
+    } else if (limit_row_count < 0) {
+      // no approximate topk limit is pushed down
+    } else if (path->est_cost_info_.output_row_count_ > static_cast<double>(limit_row_count)) {
+      path->est_cost_info_.output_row_count_ = static_cast<double>(limit_row_count);
+    }
+  }
+  return ret;
+}
 
 int ObAccessPathEstimation::estimate_rowcount(ObOptimizerContext &ctx,
                                               common::ObIArray<AccessPath *> &paths,
@@ -48,6 +135,10 @@ int ObAccessPathEstimation::estimate_rowcount(ObOptimizerContext &ctx,
   } else if (!index_merge_paths.empty() && inner_estimate_index_merge_rowcount(index_merge_paths, method)) {
   } else if (normal_paths.empty() && index_merge_paths.empty() && !geo_paths.empty()) {
     method = geo_method;
+  }
+
+  if (OB_FAIL(ret)) {
+  } else if (OB_FAIL(cap_vec_index_scan_row_count(ctx, paths))) {
   }
   return ret;
 }
@@ -207,6 +298,11 @@ int ObAccessPathEstimation::get_valid_est_methods(ObOptimizerContext &ctx,
       valid_methods &= ~EST_DS_METHODS;
     } else if (!table_meta->use_opt_stat()) {
       valid_methods &= ~EST_STAT;
+      // Dynamic sampling is a costly fallback that is not reliable for a table
+      // whose statistics have never been gathered (e.g. a freshly reset table).
+      // Storage cardinality estimation already gives the real base row count and
+      // is much cheaper at plan time, so prefer it over dynamic sampling here.
+      valid_methods &= ~EST_DS_METHODS;
     } else if (table_meta->is_stat_locked()) {
       valid_methods &= ~EST_STORAGE;
     }

@@ -87,9 +87,9 @@ private:
   int open_scan();
   int open_directory();
   int verify_file_fingerprint();
-  int get_next_scan_row();
-  int get_next_schema_row();
-  int get_next_list_row();
+  int get_next_scan_row(std::vector<ObFileCell> &cells);
+  int get_next_schema_row(std::vector<ObFileCell> &cells);
+  int get_next_list_row(std::vector<ObFileCell> &cells);
   int project_cells();
   int write_cell(const ObFileCell &cell, ObFileColumnType type, ObDatum &datum);
   const ObFileScanSpec &file_spec() const

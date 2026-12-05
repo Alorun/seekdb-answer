@@ -286,20 +286,26 @@ int ObExprVectorNegativeIPDistance::calc_negative_inner_product(const ObExpr &ex
 }
 
 ObExprVectorDims::ObExprVectorDims(ObIAllocator &alloc)
-    : ObExprVector(alloc, T_FUN_SYS_VECTOR_DIMS, N_VECTOR_DIMS, 1, NOT_ROW_DIMENSION) {}
+    : ObExprVector(alloc, T_FUN_SYS_VECTOR_DIMS, N_VECTOR_DIMS, ONE_OR_TWO, NOT_ROW_DIMENSION) {}
 
-int ObExprVectorDims::calc_result_type1(
+int ObExprVectorDims::calc_result_typeN(
     ObExprResType &type,
-    ObExprResType &type1,
+    ObExprResType *types,
+    int64_t param_num,
     common::ObExprTypeCtx &type_ctx) const
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(ObArrayExprUtils::calc_cast_type(type_, type1, type_ctx))) {
+  if (OB_UNLIKELY(param_num < 1 || param_num > 2)) {
+    ret = OB_ERR_PARAM_SIZE;
+  } else if (OB_FAIL(ObArrayExprUtils::calc_cast_type(type_, types[0], type_ctx))) {
   } else {
     type.set_type(ObIntType);
     type.set_precision(ObAccuracy::DDL_DEFAULT_ACCURACY[ObIntType].precision_);
     type.set_scale(ObAccuracy::DDL_DEFAULT_ACCURACY[ObIntType].scale_);
     type.set_calc_type(ObIntType);
+    if (param_num == 2) {
+      types[1].set_calc_type(ObIntType);
+    }
   }
   return ret;
 }
@@ -308,7 +314,10 @@ int ObExprVectorDims::cg_expr(ObExprCGCtx &expr_cg_ctx, const ObRawExpr &raw_exp
 {
     int ret = OB_SUCCESS;
     rt_expr.eval_func_ = ObExprVectorDims::calc_dims;
-    if (rt_expr.arg_cnt_ != 1 || OB_ISNULL(rt_expr.args_)) {
+    if (rt_expr.arg_cnt_ == 2 && !raw_expr.has_flag(IS_INNER_ADDED_EXPR)) {
+      ret = OB_ERR_PARAM_SIZE;
+      LOG_USER_ERROR(OB_ERR_PARAM_SIZE, static_cast<int>(strlen(N_VECTOR_DIMS)), N_VECTOR_DIMS);
+    } else if ((rt_expr.arg_cnt_ != 1 && rt_expr.arg_cnt_ != 2) || OB_ISNULL(rt_expr.args_)) {
       ret = OB_ERR_UNEXPECTED;
     } else if (rt_expr.args_[0]->type_ == T_FUN_SYS_CAST) {
       // return error if cast failed
@@ -324,13 +333,23 @@ int ObExprVectorDims::calc_dims(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &res
   common::ObArenaAllocator &tmp_allocator = tmp_alloc_g.get_allocator();
   ObIArrayType *arr = NULL;
   bool contain_null = false;
+  ObDatum *expected_dimension = nullptr;
+  const bool validate = expr.arg_cnt_ == 2;
   if (OB_FAIL(ObArrayExprUtils::get_type_vector(*(expr.args_[0]), ctx, tmp_allocator, arr, contain_null))) {
   } else if (contain_null) {
-    res_datum.set_null();
+    if (validate) {
+      ret = OB_ERR_NULL_VALUE;
+    } else {
+      res_datum.set_null();
+    }
   } else if (OB_ISNULL(arr)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (arr->contain_null()) {
     ret = OB_ERR_NULL_VALUE;
+  } else if (validate && OB_FAIL(expr.args_[1]->eval(ctx, expected_dimension))) {
+  } else if (validate && arr->size() != expected_dimension->get_int()) {
+    ret = OB_ERR_INVALID_VECTOR_DIM;
+    LOG_USER_ERROR(OB_ERR_INVALID_VECTOR_DIM, static_cast<uint32_t>(expected_dimension->get_int()), arr->size());
   } else {
     res_datum.set_int(arr->size());
   }

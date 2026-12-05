@@ -1724,12 +1724,14 @@ int ObDASHNSWScanIter::process_adaptor_state_pre_filter_with_rowkey(
     while (OB_SUCC(ret) && !index_end && !is_pre_filter_end) {
       bool add_brute = (vids.count() + batch_row_count) < MAX_HNSW_BRUTE_FORCE_SIZE;
       if (!is_vectorized) {
+        int64_t fetched_row_cnt = 0;
         for (int i = 0; OB_SUCC(ret) && i < batch_row_count && !is_pre_filter_end; ++i) {
           int64_t vid = 0;
           if (OB_FAIL(get_vid_from_rowkey_vid_table(vid))) {
             if (OB_UNLIKELY(OB_ITER_END != ret)) {
             }
             index_end = true;
+          } else if (OB_FALSE_IT(++fetched_row_cnt)) {
           } else if (go_brute_force_ && add_brute && vids.count() < MAX_HNSW_BRUTE_FORCE_SIZE) {
             if (OB_FAIL(append_pre_filter_vid(vids, vid))) {
             }
@@ -1752,7 +1754,10 @@ int ObDASHNSWScanIter::process_adaptor_state_pre_filter_with_rowkey(
             }
           }
         }
-        adaptive_ctx_.pre_scan_row_cnt_ += batch_row_count;
+        // Count rows that were really produced instead of the batch capacity,
+        // otherwise check_pre_filter_need_retry() sees an inflated scan count
+        // and computes a pre-selectivity larger than the real one.
+        adaptive_ctx_.pre_scan_row_cnt_ += fetched_row_cnt;
       } else {
         rowkey_vid_iter_->clear_evaluated_flag();
         int64_t scan_row_cnt = 0;
@@ -2026,18 +2031,22 @@ int ObDASHNSWScanIter::get_vid_from_idx_filter(
   while (OB_SUCC(ret) && !index_end) {
     relevance_record.reuse();
     if (!is_vectorized) {
+      int64_t fetched_row_cnt = 0;
       for (int i = 0; OB_SUCC(ret) && i < batch_row_count && !index_end; ++i) {
         ObRowkey *rowkey;
         inv_idx_scan_iter_->clear_evaluated_flag();
         if (OB_FAIL(inv_idx_scan_iter_->get_next_row())) {
           ret = OB_ITER_END == ret ? OB_SUCCESS : ret;
           index_end = true;
+        } else if (OB_FALSE_IT(++fetched_row_cnt)) {
         } else if (OB_FAIL(get_rowkey(*ada_ctx->get_tmp_allocator(), rowkey))) {
         } else if (OB_FAIL(ObDasVecScanUtils::set_lookup_key(*rowkey, rowkey_vid_scan_param_, rowkey_vid_ctdef->ref_table_id_))) {
         } else if (if_add_relevance && OB_FAIL(get_relevance(vec_op_alloc_, relevance_record))) {
         }
       }
-      adaptive_ctx_.pre_scan_row_cnt_ += batch_row_count;
+      // Count rows that were really produced instead of the batch capacity, so
+      // that check_pre_filter_need_retry() does not see an inflated scan count.
+      adaptive_ctx_.pre_scan_row_cnt_ += fetched_row_cnt;
     } else {
       int64_t scan_row_cnt = 0;
       if (OB_FAIL(inv_idx_scan_iter_->get_next_rows(scan_row_cnt, batch_row_count))) {

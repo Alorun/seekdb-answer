@@ -159,12 +159,12 @@ int ObFileScanOp::inner_open()
   return ret;
 }
 
-int ObFileScanOp::get_next_scan_row()
+int ObFileScanOp::get_next_scan_row(std::vector<ObFileCell> &cells)
 {
-  return reader_.get_next_row(cells_);
+  return reader_.get_next_row(cells);
 }
 
-int ObFileScanOp::get_next_schema_row()
+int ObFileScanOp::get_next_schema_row(std::vector<ObFileCell> &cells)
 {
   int ret = OB_SUCCESS;
   if (schema_row_idx_ >= file_spec().source_column_names_.count()) {
@@ -182,22 +182,22 @@ int ObFileScanOp::get_next_schema_row()
                 != file_spec().source_column_nullable_.count()) {
     ret = OB_ERR_UNEXPECTED;
   } else {
-    cells_.assign(6, ObFileCell());
-    cells_[0].is_null_ = false;
-    cells_[0].string_value_.assign(file_spec().source_column_names_.at(schema_row_idx_).ptr(),
-                                   file_spec().source_column_names_.at(schema_row_idx_).length());
+    cells.assign(6, ObFileCell());
+    cells[0].is_null_ = false;
+    cells[0].string_value_.assign(file_spec().source_column_names_.at(schema_row_idx_).ptr(),
+                                  file_spec().source_column_names_.at(schema_row_idx_).length());
     const ObFileColumnType type = static_cast<ObFileColumnType>(
       file_spec().source_column_types_.at(schema_row_idx_));
-    cells_[1].is_null_ = false;
-    cells_[1].string_value_ = ObFileScanUtils::column_type_name(type);
-    cells_[2].is_null_ = false;
-    cells_[2].string_value_ = 0 != file_spec().source_column_nullable_.at(schema_row_idx_) ? "YES" : "NO";
+    cells[1].is_null_ = false;
+    cells[1].string_value_ = ObFileScanUtils::column_type_name(type);
+    cells[2].is_null_ = false;
+    cells[2].string_value_ = 0 != file_spec().source_column_nullable_.at(schema_row_idx_) ? "YES" : "NO";
     ++schema_row_idx_;
   }
   return ret;
 }
 
-int ObFileScanOp::get_next_list_row()
+int ObFileScanOp::get_next_list_row(std::vector<ObFileCell> &cells)
 {
   int ret = OB_SUCCESS;
   struct dirent *entry = nullptr;
@@ -218,9 +218,9 @@ int ObFileScanOp::get_next_list_row()
     const std::string full_path = directory_path == "/"
                                 ? directory_path + entry->d_name
                                 : directory_path + "/" + entry->d_name;
-    cells_.assign(1, ObFileCell());
-    cells_[0].is_null_ = false;
-    cells_[0].string_value_ = full_path;
+    cells.assign(1, ObFileCell());
+    cells[0].is_null_ = false;
+    cells[0].string_value_ = full_path;
     break;
   }
   if (OB_SUCC(ret) && OB_ISNULL(entry)) {
@@ -298,11 +298,11 @@ int ObFileScanOp::inner_get_next_row()
   } else {
     const ObFileTableKind kind = static_cast<ObFileTableKind>(file_spec().kind_);
     if (ObFileTableKind::SCAN == kind) {
-      ret = get_next_scan_row();
+      ret = get_next_scan_row(cells_);
     } else if (ObFileTableKind::SCHEMA == kind) {
-      ret = get_next_schema_row();
+      ret = get_next_schema_row(cells_);
     } else if (ObFileTableKind::LIST == kind) {
-      ret = get_next_list_row();
+      ret = get_next_list_row(cells_);
     } else {
       ret = OB_ERR_UNEXPECTED;
     }
@@ -318,21 +318,24 @@ int ObFileScanOp::inner_get_next_batch(const int64_t max_row_cnt)
   int ret = OB_SUCCESS;
   bool is_end = false;
   const int64_t batch_limit = std::min(max_row_cnt, file_spec().max_batch_size_);
-  batch_cells_.clear();
+  int64_t row_count = 0;
   clear_evaluated_flag();
   clear_datum_eval_flag();
-  while (OB_SUCC(ret) && !is_end
-         && static_cast<int64_t>(batch_cells_.size()) < batch_limit) {
+  while (OB_SUCC(ret) && !is_end && row_count < batch_limit) {
     if (OB_FAIL(ctx_.check_status())) {
       LOG_WARN("file batch scan was interrupted", K(ret));
     } else {
+      if (row_count == static_cast<int64_t>(batch_cells_.size())) {
+        batch_cells_.emplace_back();
+      }
+      std::vector<ObFileCell> &row = batch_cells_[row_count];
       const ObFileTableKind kind = static_cast<ObFileTableKind>(file_spec().kind_);
       if (ObFileTableKind::SCAN == kind) {
-        ret = get_next_scan_row();
+        ret = get_next_scan_row(row);
       } else if (ObFileTableKind::SCHEMA == kind) {
-        ret = get_next_schema_row();
+        ret = get_next_schema_row(row);
       } else if (ObFileTableKind::LIST == kind) {
-        ret = get_next_list_row();
+        ret = get_next_list_row(row);
       } else {
         ret = OB_ERR_UNEXPECTED;
       }
@@ -340,7 +343,7 @@ int ObFileScanOp::inner_get_next_batch(const int64_t max_row_cnt)
         ret = OB_SUCCESS;
         is_end = true;
       } else if (OB_SUCC(ret)) {
-        batch_cells_.push_back(cells_);
+        ++row_count;
       }
     }
   }
@@ -351,9 +354,7 @@ int ObFileScanOp::inner_get_next_batch(const int64_t max_row_cnt)
         || column_idx >= file_spec().file_column_types_.count()) {
       ret = OB_ERR_UNEXPECTED;
     } else {
-      const int64_t datum_count = expr->is_batch_result()
-                                ? static_cast<int64_t>(batch_cells_.size())
-                                : std::min<int64_t>(1, batch_cells_.size());
+      const int64_t datum_count = expr->is_batch_result() ? row_count : std::min<int64_t>(1, row_count);
       ObDatum *datums = expr->locate_datums_for_update(eval_ctx_, datum_count);
       for (int64_t row_idx = 0; OB_SUCC(ret) && row_idx < datum_count; ++row_idx) {
         if (column_idx >= static_cast<int64_t>(batch_cells_.at(row_idx).size())) {
@@ -368,7 +369,7 @@ int ObFileScanOp::inner_get_next_batch(const int64_t max_row_cnt)
     }
   }
   if (OB_SUCC(ret)) {
-    brs_.size_ = batch_cells_.size();
+    brs_.size_ = row_count;
     brs_.end_ = is_end;
   }
   return ret;

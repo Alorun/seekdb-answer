@@ -564,7 +564,7 @@ ObTempExprCtx::~ObTempExprCtx()
     ObExprOperatorCtx **it_end = &expr_op_ctx_store_[expr_op_size_];
     for (; it != it_end; ++it) {
       if (NULL != (*it)) {
-        (*it)->~ObExprOperatorCtx();
+        (*it)->destroy();
       }
     }
     expr_op_ctx_store_ = NULL;

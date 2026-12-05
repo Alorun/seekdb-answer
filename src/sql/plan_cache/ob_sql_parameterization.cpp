@@ -62,6 +62,8 @@ struct TransformTreeCtx
   int64_t assign_father_level_;
   bool ignore_scale_check_;
   bool is_from_pl_;
+  bool enable_mysql_compatible_dates_;
+  bool enable_decimal_int_;
   ObItemType parent_type_;
   TransformTreeCtx();
 };
@@ -123,6 +125,8 @@ TransformTreeCtx::TransformTreeCtx() :
  assign_father_level_(ObSqlParameterization::NO_VALUES),
  ignore_scale_check_(false),
  is_from_pl_(false),
+ enable_mysql_compatible_dates_(false),
+ enable_decimal_int_(false),
  parent_type_(T_INVALID)
 {
 }
@@ -177,7 +181,10 @@ int ObSqlParameterization::transform_syntax_tree(ObIAllocator &allocator,
     ctx.is_from_pl_ = is_from_pl;
     ctx.parent_type_ = T_INVALID;
 
-    if (OB_FAIL(transform_tree(ctx, session))) {
+    if (OB_FAIL(ObSQLUtils::check_enable_mysql_compatible_dates(&session, false /* is_ddl */,
+                                                               ctx.enable_mysql_compatible_dates_))) {
+    } else if (OB_FAIL(ObSQLUtils::check_enable_decimalint(&session, ctx.enable_decimal_int_))) {
+    } else if (OB_FAIL(transform_tree(ctx, session))) {
       if (OB_NOT_SUPPORTED != ret) {
         SQL_PC_LOG(WARN, "fail to transform syntax tree", K(ret));
       }
@@ -462,7 +469,6 @@ int ObSqlParameterization::transform_tree(TransformTreeCtx &ctx,
   int ret = OB_SUCCESS;
   int64_t value_level = NO_VALUES;
   int64_t assign_level = NO_VALUES;
-  bool enable_mysql_compatible_dates = false;
   if (OB_ISNULL(ctx.top_node_)
       || OB_ISNULL(ctx.allocator_)
       || OB_ISNULL(ctx.sql_info_)
@@ -476,16 +482,9 @@ int ObSqlParameterization::transform_tree(TransformTreeCtx &ctx,
                K(ret));
   } else if (NULL == ctx.tree_) {
     // do nothing
-  } else if (OB_FAIL(ObSQLUtils::check_enable_mysql_compatible_dates(&session_info, false/*is_ddl*/,
-                       enable_mysql_compatible_dates))) {
   } else {
-    bool enable_decimal_int = false;
-    if (OB_FAIL(ret)) {
-    } else if (T_PROJECT_STRING == ctx.tree_->type_
+    if (T_PROJECT_STRING == ctx.tree_->type_
         && OB_FAIL(ctx.project_list_.push_back(ctx.tree_))) {
-    } else if (OB_FAIL(ObSQLUtils::check_enable_decimalint(&session_info, enable_decimal_int))) {
-    } else {
-      // do nothing
     }
     if (OB_SUCC(ret)) {
       ObObjParam value;
@@ -531,9 +530,9 @@ int ObSqlParameterization::transform_tree(TransformTreeCtx &ctx,
                               ctx.default_length_semantics_,
                               static_cast<ObCollationType>(server_collation),
                               NULL, session_info.get_sql_mode(),
-                              enable_decimal_int,
+                              ctx.enable_decimal_int_,
                               share::COMPAT_MYSQL57,
-                              enable_mysql_compatible_dates,
+                              ctx.enable_mysql_compatible_dates_,
                               session_info.get_min_const_integer_precision(),
                               ctx.is_from_pl_,
                               fmt_int_or_ch_decint))) {
@@ -1666,6 +1665,7 @@ int ObSqlParameterization::fast_parser(ObIAllocator &allocator,
         if (OB_ISNULL(ptr)) {
           ret = OB_ALLOCATE_MEMORY_FAILED;
           SQL_PC_LOG(WARN, "fail to alloc memory for pc param", K(ret), K(ptr));
+        } else if (OB_FAIL(fp_result.raw_params_.reserve(param_num))) {
         }
         for (int64_t i = 0; OB_SUCC(ret) && i < param_num && NULL != p_list; i++) {
           pc_param = new(ptr)ObPCParam();
@@ -1693,6 +1693,7 @@ int ObSqlParameterization::fast_parser(ObIAllocator &allocator,
           if (OB_ISNULL(ptr)) {
             ret = OB_ALLOCATE_MEMORY_FAILED;
             SQL_PC_LOG(WARN, "fail to alloc memory for pc param", K(ret), K(ptr));
+          } else if (OB_FAIL(fp_result.raw_params_.reserve(param_num))) {
           }
           for (int64_t i = 0;
               OB_SUCC(ret) && i < param_num && NULL != p_list;//When p_list = NULL, it indicates the end of the list

@@ -507,7 +507,7 @@ void ObExecContext::reset_expr_op()
     ObExprOperatorCtx **it_end = &expr_op_ctx_store_[expr_op_size_];
     for (; it != it_end; ++it) {
       if (NULL != (*it)) {
-        (*it)->~ObExprOperatorCtx();
+        (*it)->destroy();
       }
     }
     has_non_trivial_expr_op_ctx_ = false;

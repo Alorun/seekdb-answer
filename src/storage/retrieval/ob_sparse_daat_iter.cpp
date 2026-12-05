@@ -349,14 +349,19 @@ int ObSRDaaTIterImpl::process_collected_row(const ObDatum &id_datum, const doubl
 int ObSRDaaTIterImpl::filter_on_demand(const int64_t count, const double relevance, bool &need_project)
 {
   int ret = OB_SUCCESS;
+  // Fast path: no filter expr on this route, nothing needs to be evaluated/projected
+  // here. Return before building the batch-info scope guard, which is otherwise
+  // constructed for every single candidate document.
+  if (!iter_param_->need_filter()) {
+    need_project = true;
+    return ret;
+  }
   ObExpr *filter_expr = iter_param_->filter_expr_;
   ObExpr *relevance_proj_expr = iter_param_->relevance_proj_expr_;
   ObEvalCtx *eval_ctx = iter_param_->eval_ctx_;
   ObEvalCtx::BatchInfoScopeGuard guard(*eval_ctx);
 
-  if (!iter_param_->need_filter()) {
-    need_project = true;
-  } else if (eval_ctx->is_vectorized()) {
+  if (eval_ctx->is_vectorized()) {
     if (OB_UNLIKELY(count >= eval_ctx->max_batch_size_)) {
       ret = OB_ERR_UNEXPECTED;
     } else {
@@ -416,23 +421,27 @@ int ObSRDaaTIterImpl::project_results(const int64_t count)
   ObEvalCtx::BatchInfoScopeGuard guard(*eval_ctx);
 
   if (eval_ctx->is_vectorized()) {
+    const bool need_relevance = iter_param_->need_project_relevance();
     sql::ObBitVector &id_evaluated_flags = id_proj_expr->get_evaluated_flags(*eval_ctx);
+    sql::ObBitVector *relevance_evaluated_flags = need_relevance
+        ? &relevance_proj_expr->get_evaluated_flags(*eval_ctx) : nullptr;
+    // Project doc id and relevance in one pass: one batch-index switch per output row
+    // instead of two, and the expr-level "evaluated/projected" marks (which are not
+    // batch-indexed) are set once per batch instead of once per row.
     for (int64_t i = 0; i < count; ++i) {
       guard.set_batch_idx(i);
       ObDatum &id_proj_datum = id_proj_expr->locate_datum_for_write(*eval_ctx);
       set_datum_func_(id_proj_datum, buffered_domain_ids_[i]);
       id_evaluated_flags.set(i);
-      id_proj_expr->set_evaluated_projected(*eval_ctx);
-    }
-    if (iter_param_->need_project_relevance()) {
-      sql::ObBitVector &relevance_evaluated_flags = relevance_proj_expr->get_evaluated_flags(*eval_ctx);
-      for (int64_t i = 0; i < count; ++i) {
-        guard.set_batch_idx(i);
+      if (nullptr != relevance_evaluated_flags) {
         ObDatum &relevance_proj_datum = relevance_proj_expr->locate_datum_for_write(*eval_ctx);
         relevance_proj_datum.set_double(buffered_relevances_[i]);
-        relevance_evaluated_flags.set(i);
-        relevance_proj_expr->set_evaluated_projected(*eval_ctx);
+        relevance_evaluated_flags->set(i);
       }
+    }
+    id_proj_expr->set_evaluated_projected(*eval_ctx);
+    if (nullptr != relevance_evaluated_flags) {
+      relevance_proj_expr->set_evaluated_projected(*eval_ctx);
     }
   } else if (OB_UNLIKELY(1 != count)) {
     ret = OB_ERR_UNEXPECTED;

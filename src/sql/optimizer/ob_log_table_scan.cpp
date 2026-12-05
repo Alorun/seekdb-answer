@@ -230,6 +230,27 @@ int ObLogTableScan::do_re_est_cost(EstimateCostInfo &param, double &card, double
       }
       card = std::max(card - offset_count_double, 0.0);
     }
+    if (OB_SUCC(ret) && is_vec_idx_scan()) {
+      // The APPROXIMATE LIMIT K of a vector index scan is pushed down into the scan
+      // and kept in the vector index info instead of limit_count_expr_, so it is not
+      // handled by the limit_count_expr_ path above. The scan can not emit more than
+      // K + offset rows, cap the cardinality here to avoid over-estimating the
+      // operators above the vector index scan (e.g. a following outer join).
+      int64_t vec_limit_count = -1;
+      int64_t vec_offset_count = 0;
+      double vec_limit_percent = -1.0;
+      if (OB_FAIL(get_limit_offset_value(NULL,
+                                         get_vector_index_info().topk_limit_expr_,
+                                         get_vector_index_info().topk_offset_expr_,
+                                         vec_limit_percent,
+                                         vec_limit_count,
+                                         vec_offset_count))) {
+      } else if (vec_limit_count >= 0) {
+        double vec_card_upper_bound = static_cast<double>(vec_limit_count) +
+                                      static_cast<double>(vec_offset_count);
+        card = std::min(card, vec_card_upper_bound);
+      }
+    }
   }
   return ret;
 }

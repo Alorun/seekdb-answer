@@ -169,6 +169,10 @@ public:
   {}
   virtual ~ObExprOperatorCtx()
   {}
+  // The execution context stores operator contexts in a raw pointer table and
+  // releases them through this virtual hook. A plain `~ObExprOperatorCtx()`
+  // call would skip derived destructors and leak resources they own.
+  virtual void destroy() { this->~ObExprOperatorCtx(); }
   virtual int64_t to_string(char *buffer, int64_t buf_len) const
   {
     UNUSED(buffer);

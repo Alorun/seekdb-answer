@@ -1215,27 +1215,44 @@ int ObParquetReader::Impl::decode_column(const RowGroupMeta &group, const size_t
     int64_t offset = column.dictionary_page_offset_ >= 0
                    ? std::min(column.dictionary_page_offset_, column.data_page_offset_)
                    : column.data_page_offset_;
-    const int64_t chunk_end = offset + column.total_compressed_size_;
+    int64_t chunk_end = 0;
     std::vector<ObFileCell> dictionary;
-    if (offset < 4 || column.total_compressed_size_ < 0 || chunk_end < offset
-        || chunk_end > file_size_ || column.num_values_ != group.num_rows_) {
+    std::vector<uint8_t> header_bytes;
+    if (offset < 4 || offset > file_size_ || column.total_compressed_size_ < 0
+        || column.total_compressed_size_ > file_size_ - offset
+        || column.num_values_ != group.num_rows_) {
       ret = OB_INVALID_DATA;
     } else if (static_cast<uint64_t>(group.num_rows_) > remaining_bytes / sizeof(ObFileCell)) {
       ret = OB_SIZE_OVERFLOW;
     } else {
+      chunk_end = offset + column.total_compressed_size_;
       remaining_bytes -= group.num_rows_ * sizeof(ObFileCell);
       values.reserve(group.num_rows_);
     }
     while (OB_SUCC(ret) && offset < chunk_end
            && values.size() < static_cast<size_t>(column.num_values_)) {
       const size_t available = static_cast<size_t>(chunk_end - offset);
-      const size_t header_probe = std::min<size_t>(available, 1024U * 1024U);
-      std::vector<uint8_t> header_bytes(header_probe);
+      const size_t max_header_probe = std::min<size_t>(available, 1024U * 1024U);
+      const size_t header_probe = std::min<size_t>(max_header_probe, 4096);
+      header_bytes.resize(header_probe);
       PageHeader header;
       size_t header_size = 0;
       if (OB_FAIL(pread_all(fd_, offset, header_bytes.data(), header_bytes.size()))) {
       } else if (!parse_page_header(header_bytes.data(), header_bytes.size(), header, header_size)) {
-        ret = OB_INVALID_DATA;
+        if (header_probe == max_header_probe) {
+          ret = OB_INVALID_DATA;
+        } else {
+          // Large statistics values can make a page header exceed the initial probe.
+          header_bytes.resize(max_header_probe);
+          header = PageHeader();
+          if (OB_FAIL(pread_all(fd_, offset + header_probe, header_bytes.data() + header_probe,
+                                max_header_probe - header_probe))) {
+          } else if (!parse_page_header(header_bytes.data(), header_bytes.size(), header, header_size)) {
+            ret = OB_INVALID_DATA;
+          }
+        }
+      }
+      if (OB_FAIL(ret)) {
       } else if (header.compressed_size_ > 64 * 1024 * 1024
                  || header.uncompressed_size_ > 64 * 1024 * 1024
                  || header.num_values_ > 1024 * 1024
@@ -1493,8 +1510,10 @@ int ObParquetReader::get_next_row(std::vector<ObFileCell> &cells)
         ++impl_->row_group_idx_;
       }
       if (impl_->row_group_idx_ >= impl_->meta_.row_groups_.size()) {
+        impl_->decoded_.clear();
         ret = OB_ITER_END;
       } else if (OB_FAIL(impl_->load_row_group())) {
+        impl_->decoded_.clear();
         LOG_WARN("failed to load parquet row group", K(ret), K(impl_->row_group_idx_));
       }
     }
