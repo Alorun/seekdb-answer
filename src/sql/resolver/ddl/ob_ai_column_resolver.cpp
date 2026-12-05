@@ -145,9 +145,9 @@ int build_normalized_expr(const ObString &expr_text,
 bool is_allowed_nested_function(const ObString &name)
 {
   static const char *FUNCTIONS[] = {
-      "concat", "json_object", "json_array", "coalesce", "ifnull",
-      "lower", "upper", "trim", "substr", "substring", "replace",
-      "cast", "json_extract", "json_value", "json_query"};
+      "concat", "concat_ws", "json_object", "json_array", "coalesce", "ifnull",
+      "nullif", "lower", "upper", "trim", "substr", "substring", "replace",
+      "cast", "json_extract", "json_unquote", "json_value", "json_query"};
   bool allowed = false;
   for (int64_t i = 0; !allowed && i < ARRAYSIZEOF(FUNCTIONS); ++i) {
     allowed = 0 == name.case_compare(FUNCTIONS[i]);

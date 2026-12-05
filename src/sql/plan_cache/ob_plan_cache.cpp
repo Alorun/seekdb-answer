@@ -437,6 +437,7 @@ int ObPlanCache::get_plan(common::ObIAllocator &allocator,
                           ObCacheObjGuard& guard)
 {
   int ret = OB_SUCCESS;
+  const ObString &sql = pc_ctx.raw_sql_;
   query::check_plan_cache_access(access_service());
   if (OB_ISNULL(pc_ctx.sql_ctx_.session_info_)
       || OB_ISNULL(pc_ctx.sql_ctx_.schema_guard_)) {
@@ -449,6 +450,14 @@ int ObPlanCache::get_plan(common::ObIAllocator &allocator,
     } else {
       pc_ctx.fp_result_ = pc_ctx.multi_stmt_fp_results_.at(0);
     }
+  } else if (PC_TEXT_MODE == pc_ctx.mode_
+             && !pc_ctx.sql_ctx_.multi_stmt_item_.is_part_of_multi_stmt()
+             && (sql.prefix_match_ci("SET SESSION ")
+                 || sql.case_compare_equal("START TRANSACTION")
+                 || sql.case_compare_equal("START TRANSACTION WITH CONSISTENT SNAPSHOT"))) {
+    // These commands have no physical plan. The normal parser and command
+    // executor still validate and execute the original SQL.
+    ret = OB_SQL_PC_NOT_EXIST;
   } else if (OB_FAIL(construct_fast_parser_result(allocator,
                                                   pc_ctx,
                                                   pc_ctx.raw_sql_,

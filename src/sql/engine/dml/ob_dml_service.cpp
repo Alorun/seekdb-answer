@@ -63,6 +63,8 @@ static const char *AI_TASK_LAST_ERROR_MESSAGE = "last_error_message";
 static const char *AI_TASK_GMT_CREATE = "gmt_create";
 static const char *AI_TASK_GMT_MODIFIED = "gmt_modified";
 static const int64_t AI_TASK_MAX_ROWKEY_PREDICATE_BYTES = 64 * 1024;
+static const int64_t AI_DML_BATCH_TASK_COUNT = 256;
+static const int64_t AI_DML_BATCH_SQL_BYTES = 1024 * 1024;
 
 struct ObAIColumnDMLBatch
 {
@@ -77,6 +79,21 @@ struct ObAIColumnDMLBatch
         task_put_sql_pos_(0),
         task_count_(0)
   {}
+  bool should_flush() const
+  {
+    return std::max(delete_count_, task_count_) >= AI_DML_BATCH_TASK_COUNT
+        || delete_sql_pos_ + task_put_sql_pos_ >= AI_DML_BATCH_SQL_BYTES;
+  }
+
+  void reuse()
+  {
+    allocator_.reuse();
+    delete_sql_ = nullptr;
+    delete_sql_len_ = delete_sql_pos_ = delete_count_ = 0;
+    task_put_sql_ = nullptr;
+    task_put_sql_len_ = task_put_sql_pos_ = task_count_ = 0;
+  }
+
   ObArenaAllocator allocator_;
   char *delete_sql_;
   int64_t delete_sql_len_;
@@ -276,6 +293,10 @@ int append_ai_rowkey_predicate(ObTableModifyOp &op,
                                ObIAllocator &alloc)
 {
   int ret = OB_SUCCESS;
+  // The worker restores the definition's SQL mode, which can differ from
+  // the inserting session's mode. Use charset-qualified hex for character keys.
+  ObObjPrintParams print_params = op.get_obj_print_params();
+  print_params.character_hex_safe_represent_ = true;
   ObArray<uint64_t> rowkey_ids;
   if (OB_FAIL(table_schema.get_rowkey_info().get_column_ids(rowkey_ids))) {
     LOG_WARN("failed to get AI base rowkey predicate", K(ret),
@@ -297,7 +318,7 @@ int append_ai_rowkey_predicate(ObTableModifyOp &op,
     } else if (OB_FAIL(append_ai_column_literal(op.get_eval_ctx(), dml_ctdef,
                                                 row, rowkey_ids.at(i), buf,
                                                 buf_len, pos, alloc,
-                                                op.get_obj_print_params()))) {
+                                                print_params))) {
       LOG_WARN("failed to append AI rowkey predicate value", K(ret), K(i),
                K(rowkey_ids.at(i)));
     }
@@ -415,6 +436,120 @@ int set_ai_row_datum(ObEvalCtx &eval_ctx,
   return ret;
 }
 
+int find_ai_column_index(const ObDMLBaseCtDef &dml_ctdef,
+                         const uint64_t column_id,
+                         int64_t &col_idx)
+{
+  col_idx = -1;
+  for (int64_t i = 0; col_idx < 0 && i < dml_ctdef.column_ids_.count(); ++i) {
+    if (column_id == dml_ctdef.column_ids_.at(i)) {
+      col_idx = i;
+    }
+  }
+  return OB_SUCCESS;
+}
+
+int is_update_column_datum_changed(ObEvalCtx &eval_ctx,
+                                   const ObUpdCtDef &upd_ctdef,
+                                   const int64_t idx,
+                                   bool &changed)
+{
+  int ret = OB_SUCCESS;
+  changed = false;
+  if (idx < 0 || idx >= upd_ctdef.old_row_.count()
+      || idx >= upd_ctdef.new_row_.count()) {
+    ret = OB_ERR_UNEXPECTED;
+    LOG_WARN("update column index out of range", K(ret), K(idx),
+             K(upd_ctdef.old_row_.count()), K(upd_ctdef.new_row_.count()));
+  } else {
+    ObExpr *old_expr = upd_ctdef.old_row_.at(idx);
+    ObExpr *new_expr = upd_ctdef.new_row_.at(idx);
+    ObDatum *old_datum = NULL;
+    ObDatum *new_datum = NULL;
+    if (OB_ISNULL(old_expr) || OB_ISNULL(new_expr)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (OB_FAIL(old_expr->eval(eval_ctx, old_datum))
+               || OB_FAIL(new_expr->eval(eval_ctx, new_datum))) {
+      LOG_WARN("failed to evaluate old/new datum for AI update check", K(ret), K(idx));
+    } else if (OB_ISNULL(old_datum) || OB_ISNULL(new_datum)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (old_datum->is_null() || new_datum->is_null()) {
+      changed = (old_datum->is_null() != new_datum->is_null());
+    } else if (is_lob_storage(old_expr->datum_meta_.type_)
+               && is_lob_storage(new_expr->datum_meta_.type_)) {
+      int64_t cmp_res = 0;
+      if (OB_FAIL(ObDMLService::check_lob_column_changed(
+              eval_ctx, *old_expr, *old_datum, *new_expr, *new_datum, cmp_res))) {
+        LOG_WARN("failed to compare LOB datum for AI update check", K(ret), K(idx));
+      } else {
+        changed = (0 != cmp_res);
+      }
+    } else {
+      changed = !ObDatum::binary_equal(*old_datum, *new_datum);
+    }
+  }
+  return ret;
+}
+
+int preserve_old_update_column_datum(ObEvalCtx &eval_ctx,
+                                     const ObUpdCtDef &upd_ctdef,
+                                     const uint64_t column_id)
+{
+  int ret = OB_SUCCESS;
+  int64_t idx = -1;
+  find_ai_column_index(upd_ctdef, column_id, idx);
+  if (idx < 0 || idx >= upd_ctdef.old_row_.count()
+      || idx >= upd_ctdef.new_row_.count()) {
+    ret = OB_ERR_UNEXPECTED;
+    LOG_WARN("failed to locate AI column for preserving old datum",
+             K(ret), K(column_id), K(idx));
+  } else {
+    ObExpr *old_expr = upd_ctdef.old_row_.at(idx);
+    ObExpr *new_expr = upd_ctdef.new_row_.at(idx);
+    ObDatum *old_datum = NULL;
+    if (OB_ISNULL(old_expr) || OB_ISNULL(new_expr)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (OB_FAIL(old_expr->eval(eval_ctx, old_datum)) || OB_ISNULL(old_datum)) {
+      LOG_WARN("failed to evaluate old AI datum", K(ret), K(column_id));
+    } else {
+      ObDatum &new_datum = new_expr->locate_datum_for_write(eval_ctx);
+      new_datum = *old_datum;
+      new_expr->get_eval_info(eval_ctx).evaluated_ = true;
+    }
+  }
+  return ret;
+}
+
+int is_ai_column_update_invalidated(ObEvalCtx &eval_ctx,
+                                    const ObTableSchema &table_schema,
+                                    const ObUpdCtDef &upd_ctdef,
+                                    const ObIArray<uint64_t> &rowkey_ids,
+                                    const ObAIColumnSchema &ai_schema,
+                                    bool &invalidated)
+{
+  int ret = OB_SUCCESS;
+  invalidated = false;
+  for (int64_t i = 0; OB_SUCC(ret) && !invalidated && i < rowkey_ids.count(); ++i) {
+    int64_t idx = -1;
+    find_ai_column_index(upd_ctdef, rowkey_ids.at(i), idx);
+    if (idx >= 0 && OB_FAIL(is_update_column_datum_changed(
+            eval_ctx, upd_ctdef, idx, invalidated))) {
+      LOG_WARN("failed to check AI rowkey change", K(ret), K(i));
+    }
+  }
+  const ObIArray<uint64_t> &dep_ids = ai_schema.get_dependency_column_ids();
+  for (int64_t i = 0; OB_SUCC(ret) && !invalidated && i < dep_ids.count(); ++i) {
+    int64_t idx = -1;
+    UNUSED(table_schema);
+    find_ai_column_index(upd_ctdef, dep_ids.at(i), idx);
+    if (idx >= 0 && OB_FAIL(is_update_column_datum_changed(
+            eval_ctx, upd_ctdef, idx, invalidated))) {
+      LOG_WARN("failed to check AI dependency column change", K(ret), K(i));
+    }
+  }
+  return ret;
+}
+
 int prepare_ai_column_row(ObTableModifyOp &op,
                           const ObDMLBaseCtDef &dml_ctdef,
                           const bool is_insert)
@@ -426,6 +561,8 @@ int prepare_ai_column_row(ObTableModifyOp &op,
   const ObTableSchema *table_schema = NULL;
   const ObExprPtrIArray &new_row = dml_ctdef.new_row_;
   ObSEArray<const ObAIColumnSchema *, 4> affected_ai_columns;
+  ObSEArray<const ObAIColumnSchema *, 4> preserved_ai_columns;
+  ObArray<uint64_t> rowkey_ids;
   char request_hex[33] = {'\0'};
   if (!op.need_ai_column_process(dml_ctdef)) {
     // Ordinary DML and worker-owned result publication need no invalidation.
@@ -441,31 +578,57 @@ int prepare_ai_column_row(ObTableModifyOp &op,
   } else if (OB_ISNULL(table_schema)) {
     ret = OB_ERR_UNEXPECTED;
     LOG_WARN("AI DML table schema is null", K(ret));
+  } else if (!is_insert
+             && OB_FAIL(table_schema->get_rowkey_info().get_column_ids(rowkey_ids))) {
+    LOG_WARN("failed to get AI DML rowkey ids", K(ret));
   }
 
   for (int64_t i = 0; OB_SUCC(ret)
           && i < table_schema->get_ai_column_schema_count(); ++i) {
     const ObAIColumnSchema *ai_schema = table_schema->get_ai_column_schema_by_idx(i);
     bool affected = is_insert;
+    bool assigned_in_upd = false;
     if (OB_ISNULL(ai_schema)) {
       ret = OB_ERR_UNEXPECTED;
       LOG_WARN("AI DML column schema is null", K(ret), K(i));
     } else if (!is_insert) {
       const ObUpdCtDef &upd_ctdef = static_cast<const ObUpdCtDef &>(dml_ctdef);
-      // The resolver adds the AI value column as an implicit assignment only
-      // when this derivation is invalidated.  This avoids re-deriving the same
-      // dependency decision independently in the execution engine.
-      affected = is_ai_column_assigned(upd_ctdef, ai_schema->get_column_id());
-    }
-    if (OB_SUCC(ret)
-        && OB_INVALID_ID != session->get_ai_column_backfill_column_id()
-        && ai_schema->get_column_id()
-               != session->get_ai_column_backfill_column_id()) {
+      assigned_in_upd = is_ai_column_assigned(upd_ctdef, ai_schema->get_column_id());
+      if (OB_INVALID_ID != session->get_ai_column_backfill_column_id()) {
+        affected = assigned_in_upd
+            && ai_schema->get_column_id() == session->get_ai_column_backfill_column_id();
+      } else if (assigned_in_upd
+                 && OB_FAIL(is_ai_column_update_invalidated(
+                        op.get_eval_ctx(), *table_schema, upd_ctdef, rowkey_ids,
+                        *ai_schema, affected))) {
+        LOG_WARN("failed to check runtime AI column invalidation", K(ret), K(i));
+      }
+    } else if (OB_INVALID_ID != session->get_ai_column_backfill_column_id()
+               && ai_schema->get_column_id()
+                      != session->get_ai_column_backfill_column_id()) {
       affected = false;
     }
     if (OB_SUCC(ret) && affected
         && OB_FAIL(affected_ai_columns.push_back(ai_schema))) {
       LOG_WARN("failed to collect AI DML column", K(ret), K(i));
+    } else if (OB_SUCC(ret) && !is_insert && assigned_in_upd && !affected
+               && OB_FAIL(preserved_ai_columns.push_back(ai_schema))) {
+      LOG_WARN("failed to collect preserved AI DML column", K(ret), K(i));
+    }
+  }
+
+  for (int64_t i = 0; OB_SUCC(ret) && i < preserved_ai_columns.count(); ++i) {
+    const ObUpdCtDef &upd_ctdef = static_cast<const ObUpdCtDef &>(dml_ctdef);
+    const ObAIColumnSchema &ai_schema = *preserved_ai_columns.at(i);
+    if (OB_FAIL(preserve_old_update_column_datum(
+            op.get_eval_ctx(), upd_ctdef, ai_schema.get_column_id()))
+        || OB_FAIL(preserve_old_update_column_datum(
+               op.get_eval_ctx(), upd_ctdef, ai_schema.get_state_column_id()))
+        || OB_FAIL(preserve_old_update_column_datum(
+               op.get_eval_ctx(), upd_ctdef, ai_schema.get_request_column_id()))
+        || OB_FAIL(preserve_old_update_column_datum(
+               op.get_eval_ctx(), upd_ctdef, ai_schema.get_result_spec_column_id()))) {
+      LOG_WARN("failed to preserve unchanged AI column in UPDATE", K(ret), K(i));
     }
   }
 
@@ -502,6 +665,47 @@ int prepare_ai_column_row(ObTableModifyOp &op,
                    ai_schema.get_spec_version(), request_hex,
                    false, false, true, false))) {
       LOG_WARN("failed to set AI spec in original DML", K(ret), K(i));
+    }
+  }
+
+  // If every non-domain-id assigned column is unchanged (e.g. a no-op self-UPDATE
+  // on a table with a vector index), also preserve domain-id columns so
+  // check_row_whether_changed treats the entire row as unchanged.
+  if (OB_SUCC(ret) && !is_insert && affected_ai_columns.empty()
+      && !preserved_ai_columns.empty()) {
+    const ObUpdCtDef &upd_ctdef = static_cast<const ObUpdCtDef &>(dml_ctdef);
+    bool any_non_domain_changed = false;
+    ObSEArray<uint64_t, 2> domain_col_ids;
+    for (int64_t i = 0; OB_SUCC(ret) && !any_non_domain_changed
+            && i < upd_ctdef.assign_columns_.count(); ++i) {
+      const ColumnContent &info = upd_ctdef.assign_columns_.at(i);
+      const uint64_t idx = info.projector_index_;
+      if (info.auto_filled_timestamp_
+          || idx >= static_cast<uint64_t>(upd_ctdef.column_ids_.count())) {
+        continue;
+      }
+      const uint64_t col_id = upd_ctdef.column_ids_.at(idx);
+      const ObColumnSchemaV2 *col_schema = table_schema->get_column_schema(col_id);
+      if (OB_NOT_NULL(col_schema)
+          && (col_schema->is_vec_hnsw_vid_column()
+              || col_schema->is_vec_ivf_center_id_column()
+              || col_schema->is_vec_ivf_pq_center_ids_column())) {
+        if (OB_FAIL(domain_col_ids.push_back(col_id))) {
+          LOG_WARN("failed to collect domain id column", K(ret));
+        }
+      } else if (OB_FAIL(is_update_column_datum_changed(
+                     op.get_eval_ctx(), upd_ctdef, static_cast<int64_t>(idx),
+                     any_non_domain_changed))) {
+        LOG_WARN("failed to check non-domain column change", K(ret), K(idx));
+      }
+    }
+    if (OB_SUCC(ret) && !any_non_domain_changed) {
+      for (int64_t i = 0; OB_SUCC(ret) && i < domain_col_ids.count(); ++i) {
+        if (OB_FAIL(preserve_old_update_column_datum(
+                op.get_eval_ctx(), upd_ctdef, domain_col_ids.at(i)))) {
+          LOG_WARN("failed to preserve domain id column on no-op update", K(ret));
+        }
+      }
     }
   }
   return ret;
@@ -1360,10 +1564,7 @@ int ObDMLService::process_update_row(const ObUpdCtDef &upd_ctdef,
     }
     if (OB_SUCC(ret) && !is_skipped) {
       bool is_filtered = false;
-      if (OB_FAIL(prepare_ai_column_row(dml_op, upd_ctdef, false))) {
-        LOG_WARN("failed to prepare AI columns for update", K(ret));
-      //first, check assignment column whether matched column type
-      } else if (OB_FAIL(check_column_type(upd_ctdef.new_row_,
+      if (OB_FAIL(check_column_type(upd_ctdef.new_row_,
                                     upd_rtdef.cur_row_num_,
                                     upd_ctdef.assign_columns_,
                                     dml_op))) {
@@ -1383,6 +1584,8 @@ int ObDMLService::process_update_row(const ObUpdCtDef &upd_ctdef,
                                         upd_ctdef.dupd_ctdef_.is_ignore_,
                                         false,
                                         dml_op))) {
+      } else if (OB_FAIL(prepare_ai_column_row(dml_op, upd_ctdef, false))) {
+        LOG_WARN("failed to prepare AI columns for update", K(ret));
       } else if (OB_FAIL(check_row_whether_changed(upd_ctdef, upd_rtdef, dml_op.get_eval_ctx()))) {
       } else if (OB_UNLIKELY(!upd_rtdef.is_row_changed_)) {
         //do nothing
@@ -2742,6 +2945,10 @@ int process_ai_column_row_impl(ObDMLModifyRowNode &modify_row,
     LOG_WARN("invalid AI column DML row", K(ret), KP(op), KP(dml_ctdef));
   } else if (!op->need_ai_column_process(*dml_ctdef)) {
     // Ordinary tables and the AI-owned nested statements have nothing to do.
+  } else if (is_update && OB_ISNULL(modify_row.full_row_)
+             && modify_row.old_row_ == modify_row.new_row_) {
+    // Unchanged UPDATE row only took a row lock; preserve vectors and tasks.
+    return OB_SUCCESS;
   } else if (!is_insert && !is_update && !is_delete) {
     ret = OB_ERR_UNEXPECTED;
     LOG_WARN("unsupported AI column DML event", K(ret), K(event));
@@ -2771,9 +2978,23 @@ int process_ai_column_row_impl(ObDMLModifyRowNode &modify_row,
     }
     if (OB_SUCC(ret) && is_update) {
       const ObUpdCtDef &upd_ctdef = static_cast<const ObUpdCtDef &>(*dml_ctdef);
-      // The resolver marks an invalidated derivation by adding its otherwise
-      // non-writable AI result column as an implicit assignment.
       affected = is_ai_column_assigned(upd_ctdef, ai_schema->get_column_id());
+      if (affected) {
+        int64_t req_idx = -1;
+        find_ai_column_index(upd_ctdef, ai_schema->get_request_column_id(), req_idx);
+        if (req_idx < 0) {
+          ret = OB_ERR_UNEXPECTED;
+          LOG_WARN("AI request column missing from UPDATE ctdef", K(ret), K(i));
+        } else {
+          bool req_changed = false;
+          if (OB_FAIL(is_update_column_datum_changed(
+                  op->get_eval_ctx(), upd_ctdef, req_idx, req_changed))) {
+            LOG_WARN("failed to check AI request id change after UPDATE", K(ret), K(i));
+          } else {
+            affected = req_changed;
+          }
+        }
+      }
     }
     if (OB_SUCC(ret)
         && OB_INVALID_ID != session->get_ai_column_backfill_column_id()
@@ -3008,7 +3229,7 @@ int execute_ai_column_batch(ObTableModifyOp &op, ObAIColumnDMLBatch &batch)
       LOG_WARN("AI batch PUT affected fewer rows than requested", K(ret),
                K(affected_rows), K(batch.task_count_));
     } else if (has_task_put) {
-      LOG_INFO("AI task batch enqueued in user transaction", K(affected_rows),
+      LOG_DEBUG("AI task batch enqueued in user transaction", K(affected_rows),
                K(batch.task_count_), K(batch.delete_count_),
                "task_table_id", OB_ALL_AI_COLUMN_TASK_TID,
                "task_table_name", OB_ALL_AI_COLUMN_TASK_TNAME);
@@ -3105,6 +3326,14 @@ int ObDMLService::handle_after_processing_multi_row(ObDMLModifyRowsList *dml_mod
             && OB_FAIL(process_ai_column_row_impl(modify_row, ai_batch))) {
           LOG_WARN("failed to maintain AI column task for modified row", K(ret),
                    K(dml_event), K(dml_ctdef.das_base_ctdef_.index_tid_));
+        }
+        if (OB_SUCC(ret) && ai_batch.should_flush()) {
+          // All statements share the outer DML transaction and its rollback.
+          if (OB_FAIL(execute_ai_column_batch(*dml_op, ai_batch))) {
+            LOG_WARN("failed to flush AI maintenance batch", K(ret));
+          } else {
+            ai_batch.reuse();
+          }
         }
       }
     }

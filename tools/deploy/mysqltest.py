@@ -366,6 +366,11 @@ def mysqltest_environment(args):
             "TENANT": "mysql",
         }
     )
+    # Cases use --remove_file/--rmdir on fixtures placed under OBSERVER_DIR.
+    # Local mysqltest refuses paths outside MYSQLTEST_VARDIR/MYSQL_TMP_DIR, so
+    # register the instance directory unless the caller already configured one.
+    environment.setdefault("MYSQLTEST_VARDIR", str(args.base_dir))
+    environment.setdefault("MYSQL_TMP_DIR", str(args.base_dir))
     return environment
 
 

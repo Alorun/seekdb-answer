@@ -15,12 +15,15 @@
  */
 
 #define USING_LOG_PREFIX SQL_ENG
+#include <algorithm>
 #include <cmath>
 #include "ob_ai_func_utils.h"
 #include "common/json_type/json_builder.h"
 #include "ob_ai_func_client.h"
 #include "rust/json.h"
 #include "query/engine/expr/ob_ai_model_resolver.h"
+#include "query/ai/ob_ai_endpoint_resolver.h"
+#include "share/rc/ob_server_runtime.h"
 
 namespace oceanbase 
 {
@@ -1720,6 +1723,88 @@ int ObAIFuncModel::call_dense_embedding_vector(ObArray<ObString> &contents, ObIJ
 int ObAIFuncModel::call_dense_embedding_vector_v2(ObArray<ObString> &content, ObIJsonBase *&config, ObArray<ObString> &results)
 {
   int ret = OB_SUCCESS;
+  ObArray<AIEmbeddingInput> inputs;
+  for (int64_t i = 0; OB_SUCC(ret) && i < content.count(); ++i) {
+    AIEmbeddingInput input;
+    input.text_ = content.at(i);
+    ret = inputs.push_back(input);
+  }
+  return OB_SUCC(ret) ? call_dense_embedding_inputs(inputs, config, results) : ret;
+}
+
+int AIEmbeddingInput::assign_json(ObIJsonBase &value)
+{
+  int ret = OB_SUCCESS;
+  text_.reset();
+  object_ = nullptr;
+  if (value.json_type() == ObJsonNodeType::J_NULL) {
+  } else if (value.json_type() == ObJsonNodeType::J_STRING) {
+    text_ = ObAIFuncJsonUtils::string_value(&value);
+  } else if (value.json_type() != ObJsonNodeType::J_OBJECT) {
+    ret = OB_INVALID_ARGUMENT;
+  } else {
+    ObIJsonBase *type = ObAIFuncJsonUtils::get_value(&value, "type");
+    const ObString kind = OB_NOT_NULL(type) && type->json_type() == ObJsonNodeType::J_STRING
+        ? ObAIFuncJsonUtils::string_value(type) : ObString();
+    if (kind != "text" && kind != "image_uri") {
+      ret = OB_INVALID_ARGUMENT;
+    } else {
+      ObIJsonBase *content = ObAIFuncJsonUtils::get_value(&value, "value");
+      if (OB_ISNULL(content)) {
+        content = ObAIFuncJsonUtils::get_value(&value, kind);
+      }
+      if (OB_ISNULL(content) || content->json_type() == ObJsonNodeType::J_NULL) {
+      } else if (content->json_type() != ObJsonNodeType::J_STRING) {
+        ret = OB_INVALID_ARGUMENT;
+      } else if (content->get_data_length() > 0) {
+        object_ = &value;
+      }
+    }
+  }
+  return ret;
+}
+
+namespace
+{
+
+bool uses_openai_embedding_format(const ObString &provider)
+{
+  return ObAIFuncUtils::ob_provider_check(provider, ObAIFuncProviderUtils::OPENAI)
+      || ObAIFuncUtils::ob_provider_check(provider, ObAIFuncProviderUtils::ALIYUN)
+      || ObAIFuncUtils::ob_provider_check(provider, ObAIFuncProviderUtils::HUNYUAN)
+      || ObAIFuncUtils::ob_provider_check(provider, ObAIFuncProviderUtils::SILICONFLOW);
+}
+
+int build_openai_embedding_body(ObIAllocator &allocator, ObString &model,
+                                const ObArray<AIEmbeddingInput> &inputs,
+                                ObIJsonBase *config, ObIJsonBase *&body)
+{
+  int ret = OB_SUCCESS;
+  JsonContainerBuilder builder(false);
+  ObIJsonBase *array = nullptr;
+  ObIJsonBase *model_node = nullptr;
+  for (int64_t i = 0; OB_SUCC(ret) && i < inputs.count(); ++i) {
+    const AIEmbeddingInput &input = inputs.at(i);
+    ret = OB_NOT_NULL(input.object_)
+        ? ObAIFuncJsonUtils::append_value(allocator, builder, input.object_)
+        : builder.append_string(ObString(), input.text_);
+  }
+  OZ(ObAIFuncJsonUtils::finish_array(allocator, builder, array));
+  OZ(ObAIFuncJsonUtils::get_json_object(allocator, body));
+  OZ(ObAIFuncJsonUtils::get_json_string(allocator, model, model_node));
+  OZ(ObAIFuncJsonUtils::object_set(allocator, body, "model", model_node));
+  OZ(ObAIFuncJsonUtils::object_set(allocator, body, "input", array));
+  OZ(ObAIFuncJsonUtils::compact_json_object(allocator, config, body));
+  return ret;
+}
+
+} // namespace
+
+int ObAIFuncModel::call_dense_embedding_inputs(const ObArray<AIEmbeddingInput> &inputs,
+                                               ObIJsonBase *&config, ObArray<ObString> &results,
+                                               bool *input_error)
+{
+  int ret = OB_SUCCESS;
   ObArray<ObString> headers;
   ObIJsonBase *body = nullptr;
   ObIJsonBase *response = nullptr;
@@ -1742,13 +1827,27 @@ int ObAIFuncModel::call_dense_embedding_vector_v2(ObArray<ObString> &content, Ob
   
   ObString unencrypted_access_key;
   ObString request_model_name = get_request_model_name();
-  if (!is_dense_embedding_type()) {
+  if (OB_FAIL(ret)) {
+  } else if (!is_dense_embedding_type() || inputs.empty()) {
     ret = OB_INVALID_ARGUMENT;
     LOG_USER_ERROR(OB_INVALID_ARGUMENT, "ai_embed, info type is not dense embedding");
   } else if (OB_FAIL(ObAIFuncUtils::get_embed_provider(*allocator_, endpoint_info_.get_provider(), embed_provider))) {
   } else if (OB_FAIL(endpoint_info_.get_unencrypted_access_key(*allocator_, unencrypted_access_key))) {
   } else if (OB_FAIL(embed_provider->get_header(*allocator_, unencrypted_access_key, headers))) {
-  } else if (OB_FAIL(embed_provider->get_body(*allocator_, request_model_name, content, config, body))) {
+  } else if (uses_openai_embedding_format(endpoint_info_.get_provider())) {
+    ret = build_openai_embedding_body(*allocator_, request_model_name, inputs, config, body);
+  } else {
+    ObArray<ObString> texts;
+    for (int64_t i = 0; OB_SUCC(ret) && i < inputs.count(); ++i) {
+      if (OB_NOT_NULL(inputs.at(i).object_)) {
+        ret = OB_NOT_SUPPORTED;
+      } else {
+        ret = texts.push_back(inputs.at(i).text_);
+      }
+    }
+    OZ(embed_provider->get_body(*allocator_, request_model_name, texts, config, body));
+  }
+  if (OB_FAIL(ret)) {
   } else if (OB_FAIL(client.send_post(*allocator_, endpoint_info_.get_url(), headers, body, response))) {
   } else if (OB_FAIL(embed_provider->parse_output(*allocator_, response, result_base))) {
   } else if (OB_ISNULL(result_base) || result_base->json_type() != ObJsonNodeType::J_ARRAY) {
@@ -1756,7 +1855,7 @@ int ObAIFuncModel::call_dense_embedding_vector_v2(ObArray<ObString> &content, Ob
   } else {
     ObIJsonBase *result_array = result_base;
     int64_t count = result_array->element_count();
-    if (content.count() != count) {
+    if (inputs.count() != count) {
       ret = OB_ERR_UNEXPECTED;
     } else {
       for (int64_t i = 0; OB_SUCC(ret) && i < count; i++) {
@@ -1768,16 +1867,22 @@ int ObAIFuncModel::call_dense_embedding_vector_v2(ObArray<ObString> &content, Ob
           LOG_USER_ERROR(OB_INVALID_ARGUMENT, "ai_embed, invalid embedding result");
         } else if (OB_FAIL(ObAIFuncJsonUtils::print_json_to_str(*allocator_, j_base, result_str))) {
         } else {
-          results.push_back(result_str);
+          ret = results.push_back(result_str);
         } 
       }
     }
+  }
+  if (input_error != nullptr && ret != OB_SUCCESS) {
+    const int64_t status = client.last_http_status();
+    *input_error = status == 400 || status == 413 || status == 422
+        || ret == OB_INVALID_DATA || ret == OB_NOT_SUPPORTED;
   }
   if (ret == OB_INVALID_DATA) {
     ObString response_str;
     if (OB_SUCCESS == ObAIFuncJsonUtils::print_json_to_str(*allocator_, response, response_str)) {
       char http_message_str[1024];
-      snprintf(http_message_str, sizeof(http_message_str), "unexpected http message: %s", response_str.ptr());
+      snprintf(http_message_str, sizeof(http_message_str), "unexpected http message: %.*s",
+               std::min<int>(response_str.length(), 900), response_str.ptr());
       ObString ob_http_message_str(http_message_str);
       FORWARD_USER_ERROR(ret, ob_http_message_str.ptr());
     } else {
@@ -1786,6 +1891,82 @@ int ObAIFuncModel::call_dense_embedding_vector_v2(ObArray<ObString> &content, Ob
   }
   return ret;
 }
+
+int embed_ai_inputs(ObIAllocator &allocator, const ObString &model_name,
+                    const int64_t dimension, const ObArray<AIEmbeddingInput> &inputs,
+                    ObArray<ObString> &results, bool *input_error)
+{
+  if (input_error != nullptr) {
+    *input_error = false;
+  }
+  static const int64_t MAX_INPUTS = 256;
+  static const int64_t MAX_BODY_BYTES = 3 * 1024 * 1024;
+  int ret = OB_SUCCESS;
+  ObArenaAllocator metadata_allocator("AIEmbedMeta");
+  ObAIFuncExprInfo *info = nullptr;
+  share::ObAiModelEndpointInfo endpoint;
+  auto *resolver = share::server_service<query::ObIAiEndpointResolver>();
+  if (OB_ISNULL(resolver)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(ObAIFuncUtils::get_ai_func_info(metadata_allocator, model_name, info))) {
+  } else if (OB_ISNULL(info)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(resolver->resolve_by_model_name(model_name, metadata_allocator, endpoint))) {
+  }
+
+  const ObString request_model = !endpoint.get_request_model_name().empty()
+      ? endpoint.get_request_model_name() : (OB_NOT_NULL(info) ? info->model_ : ObString());
+  const int64_t overhead = 256 + 6L * request_model.length();
+  for (int64_t i = 0; OB_SUCC(ret) && i < inputs.count();) {
+    ObArenaAllocator batch_allocator("AIEmbedBatch");
+    ObArray<AIEmbeddingInput> batch;
+    ObArray<ObString> batch_results;
+    ObIJsonBase *config = nullptr;
+    ObIJsonBase *dim_node = nullptr;
+    int64_t bytes = overhead;
+    while (OB_SUCC(ret) && i < inputs.count() && batch.count() < MAX_INPUTS) {
+      const AIEmbeddingInput &input = inputs.at(i);
+      ObString object_text;
+      if (OB_NOT_NULL(input.object_) && OB_FAIL(ObAIFuncJsonUtils::print_json_to_str(
+              batch_allocator, input.object_, object_text))) {
+      } else {
+        // A single byte of text can expand to a six-byte JSON escape.
+        const int64_t input_bytes = 4 + (OB_NOT_NULL(input.object_)
+            ? object_text.length() : 6L * input.text_.length());
+        if (input_bytes > MAX_BODY_BYTES - bytes) {
+          if (batch.empty()) {
+            ret = OB_SIZE_OVERFLOW;
+            if (input_error != nullptr) {
+              *input_error = true;
+            }
+          }
+          break;
+        } else if (OB_FAIL(batch.push_back(input))) {
+        break;
+      } else {
+          bytes += input_bytes;
+          ++i;
+        }
+      }
+    }
+    if (dimension > 0) {
+      OZ(ObAIFuncJsonUtils::get_json_object(batch_allocator, config));
+      OZ(ObAIFuncJsonUtils::get_json_int(batch_allocator, dimension, dim_node));
+      OZ(ObAIFuncJsonUtils::object_set(batch_allocator, config, "dimensions", dim_node));
+    }
+    if (OB_SUCC(ret)) {
+      ObAIFuncModel model(batch_allocator, *info, endpoint);
+      ret = model.call_dense_embedding_inputs(batch, config, batch_results, input_error);
+    }
+    for (int64_t j = 0; OB_SUCC(ret) && j < batch_results.count(); ++j) {
+      ObString result;
+      OZ(ob_write_string(allocator, batch_results.at(j), result));
+      OZ(results.push_back(result));
+    }
+  }
+  return ret;
+}
+
 
 int ObAIFuncModel::call_rerank(ObString &query, ObIJsonBase *contents, ObIJsonBase *&results)
 {

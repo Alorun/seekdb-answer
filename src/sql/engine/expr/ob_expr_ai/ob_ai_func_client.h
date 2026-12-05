@@ -37,6 +37,7 @@ public:
   void clean_up();
   void reset();
   void set_timeout_sec(int64_t timeout_sec) { timeout_sec_ = timeout_sec; }
+  int64_t last_http_status() const { return last_http_status_; }
   void set_max_concurrency(int64_t max_concurrency)
   {
     max_concurrency_ = max_concurrency;
@@ -81,6 +82,7 @@ private:
   int64_t timeout_sec_;
   int64_t max_concurrency_;
   int64_t acquired_batch_slots_;
+  int64_t last_http_status_ = 0;
   DISALLOW_COPY_AND_ASSIGN(ObAIFuncClient);
 };
 

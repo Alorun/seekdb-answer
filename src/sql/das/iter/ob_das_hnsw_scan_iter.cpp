@@ -847,8 +847,13 @@ int ObDASHNSWScanIter::process_adaptor_state(bool is_vectorized)
   }
   // A filtered HNSW search can exhaust a graph component before finding all
   // requested VIDs. Rebuild the filter at the same SQL snapshot.
+  // The brute-force pre-filter path already evaluated the exact distance for
+  // every row that passed the pushed-down filter, so its candidate set is
+  // exhaustive: a short result simply means fewer rows qualify. Rescanning the
+  // same snapshot there only repeats the whole scan and filter evaluation.
   if (OB_SUCC(ret) && empty_filter_fallback_ready_ && OB_NOT_NULL(adaptor_vid_iter_)
       && adaptor_vid_iter_->get_total() < limit_param_.limit_ + limit_param_.offset_
+      && !go_brute_force_
       && (is_pre_filter() || (is_adaptive_filter() && is_iter_filter()))
       && !is_ipivf() && !is_hnsw_bq() && vec_aux_ctdef_->relevance_col_cnt_ == 0
       && limit_param_.limit_ > 0

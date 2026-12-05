@@ -346,6 +346,7 @@ int ObMPConnect::load_privilege_info(ObSQLSessionInfo &session)
     } else if (OB_FAIL(session.update_sys_variable(
                    SYS_VAR_AUTOCOMMIT, conn->autocommit_snapshot_))) {
     } else {
+      session.set_global_vars_version(sys_variable_schema->get_schema_version());
       share::schema::ObUserLoginInfo login_info;
       login_info.user_name_ = user_name_;
       login_info.client_ip_ = client_ip_;

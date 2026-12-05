@@ -333,6 +333,10 @@ int ObAIFuncClient::init(common::ObIAllocator &allocator, const common::ObString
         LOG_DEBUG("ai_function request header appended", K(i));
       }
     }
+    if (OB_SUCC(ret) && oceanbase::http::Code::Ok != oceanbase::http::http_client_add_header(
+            *http_client_.value(), rust::Str("Expect:"))) {
+      ret = OB_INVALID_ARGUMENT;
+    }
   }
   return ret;
 }
@@ -359,6 +363,7 @@ int ObAIFuncClient::send_post(ObIJsonBase *data, ObIJsonBase *&response)
 {
   int ret = OB_SUCCESS;
   int64_t acquired_slots = 0;
+  last_http_status_ = 0;
   ObJsonBuffer json(allocator_);
   if (OB_ISNULL(data) || !http_client_.has_value()) {
     ret = OB_INVALID_ARGUMENT;
@@ -376,11 +381,12 @@ int ObAIFuncClient::send_post(ObIJsonBase *data, ObIJsonBase *&response)
           *http_client_.value(), rust::Slice<const uint8_t>(
               reinterpret_cast<const uint8_t *>(body.ptr()), body.length())));
       last_result = oceanbase::http::http_reply_result(*reply.value());
+      last_http_status_ = last_result->http_status;
       if (is_timeout()) {
         ret = OB_TIMEOUT;
       } else if (oceanbase::http::Code::Ok != last_result->code) {
         continue;
-      } else if (is_retryable_status_code(last_result->http_status)) {
+      } else if (i < max_retry_times_ && is_retryable_status_code(last_result->http_status)) {
         LOG_WARN("retryable http status code", K(last_result->http_status), K(i));
         const int64_t delay_ms = 1000 * (1 << i) + rand() % 1000;
         ob_usleep(delay_ms * 1000);

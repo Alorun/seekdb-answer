@@ -886,7 +886,7 @@ int ObBasicSessionInfo::update_query_sensitive_system_variable(ObSchemaGetterGua
 {
   int ret = OB_SUCCESS;
   const ObSysVarSchema *sysvar = NULL;
-  int64_t schema_version = -1;
+  int64_t schema_version = OB_INVALID_VERSION;
   const ObSimpleSysVariableSchema *sys_variable_schema = NULL;
   
   int64_t refreshed_schema_version = OB_INVALID_VERSION;
@@ -938,6 +938,9 @@ int ObBasicSessionInfo::update_query_sensitive_system_variable(ObSchemaGetterGua
         set_global_vars_version(schema_version);
       }
     }
+  }
+  if (OB_SUCC(ret) && schema_version != OB_INVALID_VERSION
+      && schema_version <= get_global_vars_version()) {
     last_refresh_schema_version_ = refreshed_schema_version;
   }
   return ret;

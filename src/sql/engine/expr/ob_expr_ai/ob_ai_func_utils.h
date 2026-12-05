@@ -354,6 +354,19 @@ private:
 };
 
 
+struct AIEmbeddingInput
+{
+  ObString text_;
+  ObIJsonBase *object_ = nullptr;
+
+  bool is_null() const { return text_.empty() && object_ == nullptr; }
+  int assign_json(ObIJsonBase &value);
+};
+
+int embed_ai_inputs(ObIAllocator &allocator, const ObString &model_name,
+                    int64_t dimension, const ObArray<AIEmbeddingInput> &inputs,
+                    ObArray<ObString> &results, bool *input_error = nullptr);
+
 class ObAIFuncModel
 {
 public:
@@ -370,6 +383,9 @@ public:
    int call_dense_embedding(ObString &content, ObIJsonBase *&config, ObString &result);
    int call_dense_embedding_vector(ObArray<ObString> &contents, ObIJsonBase *&config, ObArray<ObString> &results);
    int call_dense_embedding_vector_v2(ObArray<ObString> &contents, ObIJsonBase *&config, ObArray<ObString> &results);
+   int call_dense_embedding_inputs(const ObArray<AIEmbeddingInput> &inputs,
+                                   ObIJsonBase *&config, ObArray<ObString> &results,
+                                   bool *input_error = nullptr);
    // rerank
    int call_rerank(ObString &query, ObIJsonBase *contents, ObIJsonBase *&results);
  private:
