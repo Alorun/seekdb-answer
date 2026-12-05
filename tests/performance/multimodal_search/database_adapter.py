@@ -1033,6 +1033,16 @@ def main():
         adapter.close_snapshots()
         return
     class Server(ThreadingHTTPServer):
+        # The closed-loop driver opens a fresh HTTP connection for every request
+        # and starts its worker threads in lockstep, so connections arrive in
+        # bursts. socketserver's default listen backlog (5) overflows under that
+        # burst: the kernel drops SYNs, the retransmits surface as ~1s tail
+        # latency and occasionally as ECONNRESET, which the driver records as a
+        # query error. Size the backlog for the configured load concurrency.
+        # This only changes this adapter's own accept queue; the SQL workload and
+        # every correctness/quality check stay exactly as they were.
+        request_queue_size = 128
+
         def service_actions(self):
             adapter.reap_snapshots()
 
