@@ -42,21 +42,45 @@ public:
   static constexpr int64_t MAX_TEXT_LENGTH = 1024;
   // Only small in-row predicate JSON documents take the direct byte scan.
   static constexpr int64_t MAX_FAST_BINARY_LENGTH = 16 * 1024;
+  // Bounded copy of the last scanned target used to short-circuit repeated
+  // evaluations of the very same row (adaptive ANN rescans / legality recheck).
+  static constexpr int64_t MAX_LAST_TARGET_LENGTH = 256;
 
-  bool matches(const ObString &text, uint32_t depth_limit) const
+  bool matches(const ObString &text) const
   {
-    return query_.has_value() && depth_limit_ == depth_limit && text_.compare_equal(text);
+    return query_.has_value() && text_.compare_equal(text);
+  }
+
+  // JSON_CONTAINS is a pure function of the target bytes and the (cached,
+  // constant) candidate, so an identical target document always yields the
+  // same boolean; comparing the raw datum bytes is exact, no hashing.
+  bool has_last_target() const { return last_target_len_ >= 0; }
+  bool same_last_target(const ObString &target) const
+  {
+    return last_target_len_ == target.length()
+        && (target.length() == 0 || 0 == MEMCMP(last_target_buf_, target.ptr(), target.length()));
+  }
+  bool last_target_result() const { return last_target_result_; }
+  void remember_last_target(const ObString &target, bool contains)
+  {
+    last_target_len_ = -1;
+    last_target_result_ = contains;
+    if (target.length() <= MAX_LAST_TARGET_LENGTH) {
+      if (target.length() > 0) {
+        MEMCPY(last_target_buf_, target.ptr(), target.length());
+      }
+      last_target_len_ = target.length();
+    }
   }
 
   void assign(const ObString &text,
-              uint32_t depth_limit,
               std::optional<rust::Box<common::json::Query>> &query)
   {
     MEMCPY(text_buf_, text.ptr(), text.length());
     text_.assign_ptr(text_buf_, text.length());
-    depth_limit_ = depth_limit;
     query_.swap(query);
     is_string_ = false;
+    last_target_len_ = -1;
 
     // Decode the scalar with the same parser used by the general path.
     const auto root = (*query_)->root_value(false);
@@ -88,10 +112,12 @@ public:
 
 private:
   std::optional<rust::Box<common::json::Query>> query_;
-  uint32_t depth_limit_ = 0;
   bool is_string_ = false;
   char text_buf_[MAX_TEXT_LENGTH];
   char string_buf_[MAX_TEXT_LENGTH];
+  char last_target_buf_[MAX_LAST_TARGET_LENGTH];
+  int64_t last_target_len_ = -1;
+  bool last_target_result_ = false;
   ObString text_;
   ObString string_;
 };
@@ -105,7 +131,8 @@ bool contains_binary_string(const ObString &binary, const ObString &candidate, b
   if (OB_SUCCESS != array.reset(binary, 0, &bin_ctx) || array.json_type() != ObJsonNodeType::J_ARRAY) {
     return false;
   }
-  for (uint64_t i = 0; i < array.element_count(); ++i) {
+  const uint64_t element_count = array.element_count();
+  for (uint64_t i = 0; i < element_count; ++i) {
     ObJsonBin child;
     ObIJsonBase *value = &child;
     if (OB_SUCCESS != array.get_array_element(i, value) || child.json_type() != ObJsonNodeType::J_STRING) {
@@ -124,30 +151,65 @@ bool contains_binary_string(const ObString &binary, const ObString &candidate, b
   return true;
 }
 
+// Resolve the in-row binary JSON payload of a JSON datum without going through
+// the generic text/lob read machinery (ObTextStringIter + temp allocator),
+// which is far heavier than the bounded byte scan below. Returns false when
+// the datum is not a small in-row document, in which case the caller falls
+// back to the general (rust) comparison path.
+bool get_inrow_json_payload(const ObExpr &target, const ObString &datum_str, ObString &binary)
+{
+  if (!target.obj_meta_.has_lob_header()) {
+    // Bare JSON binary stored directly in the datum.
+    binary = datum_str;
+    return true;
+  }
+  const ObLobLocatorV2 locator(datum_str, true);
+  if (locator.is_delta_temp_lob()) {
+    return false;
+  }
+  if (locator.is_simple()) {
+    // [ObMemLobCommon][payload]: the common row-resident layout.
+    binary.assign_ptr(datum_str.ptr() + ObLobLocatorV2::MEM_LOB_COMMON_HEADER_LEN,
+                      static_cast<int32_t>(datum_str.length()
+                                           - ObLobLocatorV2::MEM_LOB_COMMON_HEADER_LEN));
+    return true;
+  }
+  ObString inrow_data;
+  if (locator.has_inrow_data() && OB_SUCCESS == locator.get_inrow_data(inrow_data)) {
+    binary = inrow_data;
+    return true;
+  }
+  return false;
+}
+
 int try_contains_cached_string(const ObExpr &expr, ObEvalCtx &ctx, MultimodeAlloctor &allocator,
-                               const JsonContainsCandidateCache &cache, uint32_t depth_limit,
-                               ObDatum &res, bool &done)
+                               JsonContainsCandidateCache &cache, ObDatum &res, bool &done)
 {
   INIT_SUCC(ret);
   ObExpr *target = expr.args_[0];
   ObDatum *target_datum = nullptr;
   ObDatum *candidate_datum = nullptr;
   ObString binary;
-  bool is_null = false;
   bool contains = false;
   if (!cache.is_string() || target->datum_meta_.type_ != ObJsonType ||
       ObJsonExprHelper::is_json_partial_update_mode(expr) || ctx.exec_ctx_.get_my_session() == nullptr) {
   } else if (OB_FAIL(allocator.eval_arg(target, ctx, target_datum))) {
   } else if (target_datum->is_null()) {
   } else {
-    const ObLobLocatorV2 locator(target_datum->get_string(), target->obj_meta_.has_lob_header());
-    if (!locator.has_inrow_data() || (locator.has_lob_header() && locator.is_delta_temp_lob())) {
-    } else if (OB_FAIL(ObJsonExprHelper::get_json_or_str_data(target, ctx, allocator, binary, is_null))) {
-    } else if (is_null || binary.length() > JsonContainsCandidateCache::MAX_FAST_BINARY_LENGTH
-               || !contains_binary_string(binary, cache.string(), contains)) {
+    // Key the repeat cache on the raw datum bytes so a hit avoids even the
+    // locator/payload resolution work.
+    const ObString target_value = target_datum->get_string();
+    if (cache.has_last_target() && cache.same_last_target(target_value)) {
+      res.set_int(cache.last_target_result());
+      done = true;
     } else if (OB_FAIL(allocator.eval_arg(expr.args_[1], ctx, candidate_datum))) {
-    } else if (!candidate_datum->is_null() && cache.matches(candidate_datum->get_string(), depth_limit)) {
+    } else if (candidate_datum->is_null() || !cache.matches(candidate_datum->get_string())) {
+    } else if (!get_inrow_json_payload(*target, target_value, binary)
+               || binary.length() > JsonContainsCandidateCache::MAX_FAST_BINARY_LENGTH
+               || !contains_binary_string(binary, cache.string(), contains)) {
+    } else {
       res.set_int(contains);
+      cache.remember_last_target(target_value, contains);
       done = true;
     }
   }
@@ -205,14 +267,12 @@ int ObExprJsonContains::eval_json_contains(const ObExpr &expr, ObEvalCtx &ctx, O
   const bool cacheable = expr.arg_cnt_ == 2 && (expr.extra_ & CACHE_CONTAINS_CANDIDATE) != 0
       && ctx.exec_ctx_.is_expr_op_ctx_inited()
       && expr.expr_ctx_id_ < ctx.exec_ctx_.get_expr_op_size();
-  const uint32_t depth_limit = cacheable ? ObJsonExprHelper::get_json_text_depth_limit(
-      ObJsonExprHelper::get_json_max_depth_config()) : 0;
   auto *cache = cacheable ? static_cast<JsonContainsCandidateCache *>(
       ctx.exec_ctx_.get_expr_op_ctx(expr.expr_ctx_id_)) : nullptr;
   const common::json::Query *candidate = nullptr;
   bool done = false;
   if (cache != nullptr && OB_FAIL(try_contains_cached_string(
-          expr, ctx, temp_allocator, *cache, depth_limit, res, done))) {
+          expr, ctx, temp_allocator, *cache, res, done))) {
   } else if (done) {
     return ret;
   } else if (OB_FAIL(get_native_json_query(
@@ -224,7 +284,7 @@ int ObExprJsonContains::eval_json_contains(const ObExpr &expr, ObEvalCtx &ctx, O
     ObDatum *datum = nullptr;
     ObString text;
     if (cacheable && OB_FAIL(temp_allocator.eval_arg(expr.args_[1], ctx, datum))) {
-    } else if (cache != nullptr && !datum->is_null() && cache->matches(datum->get_string(), depth_limit)) {
+    } else if (cache != nullptr && !datum->is_null() && cache->matches(datum->get_string())) {
       candidate = &cache->query();
     } else if (OB_FAIL(get_native_json_query(expr, ctx, temp_allocator, 1, json_candidate, is_null_result))) {
     } else if (!is_null_result) {
@@ -232,7 +292,7 @@ int ObExprJsonContains::eval_json_contains(const ObExpr &expr, ObEvalCtx &ctx, O
       if (cacheable && (text = datum->get_string()).length() <= JsonContainsCandidateCache::MAX_TEXT_LENGTH) {
         if (cache == nullptr && OB_FAIL(ctx.exec_ctx_.create_expr_op_ctx(expr.expr_ctx_id_, cache))) {
         } else {
-          cache->assign(text, depth_limit, json_candidate);
+          cache->assign(text, json_candidate);
           candidate = &cache->query();
         }
       }

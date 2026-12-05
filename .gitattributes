@@ -15,3 +15,9 @@
 *.i filter=codeformat
 *.ic filter=codeformat
 *.js filter=codeformat
+
+# Official multimodal benchmark fixtures are fixed inputs: their raw CRLF bytes
+# must match tests/performance/multimodal_search/data/manifest.json sha256.
+tests/performance/multimodal_search/data/append-0-7.csv -text
+tests/performance/multimodal_search/data/append-1-5.csv -text
+tests/performance/multimodal_search/data/base/documents.csv -text

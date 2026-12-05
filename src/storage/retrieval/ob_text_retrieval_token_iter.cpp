@@ -47,6 +47,7 @@ ObTextRetrievalTokenIter::ObTextRetrievalTokenIter()
     advance_doc_id_(),
     token_doc_cnt_calculated_(false),
     inv_idx_agg_cache_mode_(false),
+    batch_relevance_evaluated_(false),
     is_inited_(false)
 {
 }
@@ -92,10 +93,12 @@ void ObTextRetrievalTokenIter::reset()
 {
   relevance_calc_exprs_.reset();
   token_doc_cnt_calculated_ = false;
+  batch_relevance_evaluated_ = false;
 }
 
 void ObTextRetrievalTokenIter::reuse()
 {
+  batch_relevance_evaluated_ = false;
   if (inv_idx_agg_cache_mode_ && !inv_idx_agg_param_->need_switch_param_) {
     // do nothing
   } else {
@@ -221,6 +224,7 @@ int ObTextRetrievalTokenIter::get_next_row()
 
 void ObTextRetrievalTokenIter::clear_batch_wise_evaluated_flag(const int64_t count)
 {
+  batch_relevance_evaluated_ = false;
   int64_t max_size = OB_MAX(max_batch_size_, count);
   for (int64_t i = 0; i < relevance_calc_exprs_.count(); ++i) {
     sql::ObExpr *expr = relevance_calc_exprs_.at(i);
@@ -232,6 +236,8 @@ int ObTextRetrievalTokenIter::batch_eval_relevance_expr(const int64_t count)
 {
   int ret = OB_SUCCESS;
   if (OB_FAIL(relevance_expr_->eval_batch(*eval_ctx_, *skip_, count))) {
+  } else {
+    batch_relevance_evaluated_ = true;
   }
   return ret;
 }
@@ -240,6 +246,7 @@ int ObTextRetrievalTokenIter::get_next_batch(const int64_t capacity, int64_t &co
 {
   int ret = OB_SUCCESS;
   count = 0;
+  batch_relevance_evaluated_ = false;
   if (IS_NOT_INIT) {
     ret = OB_NOT_INIT;
   } else if (!token_doc_cnt_calculated_ && OB_FAIL(estimate_token_doc_cnt())) {
@@ -501,13 +508,20 @@ int ObTextRetrievalDaaTTokenIter::save_relevances_and_docids()
   int ret = OB_SUCCESS;
   if (OB_ISNULL(relevance_expr_) || OB_ISNULL(inv_scan_domain_id_col_)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(relevance_expr_->eval_batch(*eval_ctx_, *token_iter_->get_skip(), count_))) {
+  // The relevance expr of the in-flight batch has normally already been evaluated by
+  // ObTextRetrievalTokenIter::get_next_batch() (batch_eval_relevance_expr) and the
+  // evaluated flags are still set here, so the extra eval_batch() below is a pure
+  // no-op scan over the whole batch. Only fall back to it when it really has not
+  // been evaluated (e.g. no inv idx agg iter), which keeps the original semantics.
+  } else if (!token_iter_->is_batch_relevance_evaluated()
+      && OB_FAIL(relevance_expr_->eval_batch(*eval_ctx_, *token_iter_->get_skip(), count_))) {
   } else {
     cur_idx_ = 0;
+    const sql::ObBitVector *skip = token_iter_->get_skip();
     const ObDatumVector &relevance_datum = relevance_expr_->locate_expr_datumvector(*eval_ctx_);
     const ObDatumVector &doc_id_datum = inv_scan_domain_id_col_->locate_expr_datumvector(*eval_ctx_);
     for (int64_t i = 0; OB_SUCC(ret) && i < count_; ++i) {
-      if (OB_LIKELY(!token_iter_->get_skip()->at(i))) {
+      if (OB_LIKELY(!skip->at(i))) {
         relevance_[i] = relevance_datum.at(i)->get_double();
         if (OB_FAIL(doc_id_[i].from_datum(*doc_id_datum.at(i)))) {
         }
@@ -524,9 +538,10 @@ int ObTextRetrievalDaaTTokenIter::save_docids()
     ret = OB_INVALID_ARGUMENT;
   } else {
     cur_idx_ = 0;
+    const sql::ObBitVector *skip = token_iter_->get_skip();
     const ObDatumVector &doc_id_datum = inv_scan_domain_id_col_->locate_expr_datumvector(*eval_ctx_);
     for (int64_t i = 0; OB_SUCC(ret) && i < count_; ++i) {
-      if (OB_LIKELY(!token_iter_->get_skip()->at(i))) {
+      if (OB_LIKELY(!skip->at(i))) {
         if (OB_FAIL(doc_id_[i].from_datum(*doc_id_datum.at(i)))) {
         };
       }

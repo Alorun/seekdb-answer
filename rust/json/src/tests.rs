@@ -2232,6 +2232,39 @@ fn containment_allows_reused_subtrees_and_propagates_scalar_errors() {
 }
 
 #[test]
+fn containment_resumes_nested_search_without_repeating_scalar_comparisons() {
+    let time = BinaryDocument::new([10, 1, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+    let time = time.root().unwrap();
+    let nested = BinaryDocument::new(binary::serialize_array(&[time]).unwrap()).unwrap();
+    let doc = BinaryDocument::new(
+        binary::serialize_array(&[time, nested.root().unwrap(), time]).unwrap(),
+    )
+    .unwrap();
+    let array = doc.root().unwrap();
+    let expected_offsets = [
+        array.value(0).unwrap().storage_offset(),
+        array.value(1).unwrap().value(0).unwrap().storage_offset(),
+    ];
+    let mut calls = 0;
+    let found = crate::compare::contains_with(
+        array,
+        time,
+        &mut |left: crate::BinaryValue<'_>, _: crate::BinaryValue<'_>| -> Result<_, ()> {
+            assert_eq!(left.storage_offset(), expected_offsets[calls]);
+            calls += 1;
+            Ok(if calls == 1 {
+                std::cmp::Ordering::Less
+            } else {
+                std::cmp::Ordering::Equal
+            })
+        },
+    )
+    .unwrap();
+    assert!(found);
+    assert_eq!(calls, expected_offsets.len());
+}
+
+#[test]
 fn aggregate_scalar_errors_preserve_prior_values() {
     use crate::construction::{BuildError, ContainerBuilder, Scalar};
     let mut builder = ContainerBuilder::array();

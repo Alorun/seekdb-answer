@@ -298,6 +298,11 @@ int ObAccessPathEstimation::get_valid_est_methods(ObOptimizerContext &ctx,
       valid_methods &= ~EST_DS_METHODS;
     } else if (!table_meta->use_opt_stat()) {
       valid_methods &= ~EST_STAT;
+      // Dynamic sampling is a costly fallback that is not reliable for a table
+      // whose statistics have never been gathered (e.g. a freshly reset table).
+      // Storage cardinality estimation already gives the real base row count and
+      // is much cheaper at plan time, so prefer it over dynamic sampling here.
+      valid_methods &= ~EST_DS_METHODS;
     } else if (table_meta->is_stat_locked()) {
       valid_methods &= ~EST_STORAGE;
     }

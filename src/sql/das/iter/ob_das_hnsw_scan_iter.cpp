@@ -1541,19 +1541,34 @@ int ObDASHNSWScanIter::process_adaptor_state_pre_filter_brute_force_bq(
 }
 
 
+int ObDASHNSWScanIter::append_pre_filter_vid(PreFilterVids &vids, int64_t vid)
+{
+  int ret = OB_SUCCESS;
+  // Cap the final growth step at the same bound used to select brute force.
+  if (OB_UNLIKELY(vids.get_capacity() > MAX_HNSW_BRUTE_FORCE_SIZE / 2
+                  && vids.count() == vids.get_capacity())
+      && OB_FAIL(vids.reserve(MAX_HNSW_BRUTE_FORCE_SIZE))) {
+  } else if (OB_FAIL(vids.push_back(vid))) {
+  }
+  return ret;
+}
+
 int ObDASHNSWScanIter::process_adaptor_state_pre_filter(
     ObVectorQueryAdaptorResultContext *ada_ctx,
     ObPluginVectorIndexAdaptor* adaptor,
     bool is_vectorized)
 {
   int ret = OB_SUCCESS;
-  int64_t *brute_vids = nullptr;
-  int brute_cnt = 0;
+  // Small filters fit inline. Larger filters release their scratch storage
+  // after the database has copied the selected VIDs into the result iterator.
+  PreFilterVids pre_filter_vids(sizeof(int64_t), ObWrapperAllocator(mem_context_->get_malloc_allocator()));
   if (is_primary_pre_with_rowkey_with_filter_) {
-    if (OB_FAIL(process_adaptor_state_pre_filter_with_rowkey(ada_ctx, adaptor, brute_vids, brute_cnt, is_vectorized))) {
+    if (OB_FAIL(process_adaptor_state_pre_filter_with_rowkey(ada_ctx, adaptor, pre_filter_vids, is_vectorized))) {
     }
-  } else if (OB_FAIL(process_adaptor_state_pre_filter_with_idx_filter(ada_ctx, adaptor, brute_vids, brute_cnt, is_vectorized))) {
+  } else if (OB_FAIL(process_adaptor_state_pre_filter_with_idx_filter(ada_ctx, adaptor, pre_filter_vids, is_vectorized))) {
   }
+  int64_t *brute_vids = pre_filter_vids.get_data();
+  int brute_cnt = pre_filter_vids.count();
   // ipivf not support cal_distance_by_id, so set go_brute_force_=false when using ipivf index.
   if (is_ipivf()) {
     go_brute_force_ = false;
@@ -1697,8 +1712,7 @@ int ObDASHNSWScanIter::init_pre_filter(ObPluginVectorIndexAdaptor *adaptor, ObVe
 int ObDASHNSWScanIter::process_adaptor_state_pre_filter_with_rowkey(
                         ObVectorQueryAdaptorResultContext *ada_ctx,
                         ObPluginVectorIndexAdaptor* adaptor,
-                        int64_t *&vids,
-                        int& brute_cnt,
+                        PreFilterVids &vids,
                         bool is_vectorized)
 {
   int ret = OB_SUCCESS;
@@ -1707,111 +1721,104 @@ int ObDASHNSWScanIter::process_adaptor_state_pre_filter_with_rowkey(
     ret = OB_ERR_UNEXPECTED;
   } else if (!ada_ctx->is_prefilter_valid() && OB_FAIL(init_pre_filter(adaptor, ada_ctx))) {
   } else {
-    vids = nullptr;
-    brute_cnt = 0;
-    ObArenaAllocator &allocator = mem_context_->get_arena_allocator();
-    if (OB_ISNULL(vids = static_cast<int64_t *>(allocator.alloc(sizeof(int64_t) * MAX_HNSW_BRUTE_FORCE_SIZE)))) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else {
-      go_brute_force_ = true;
-      if (is_ipivf()) {
-        go_brute_force_ = false;
-      }
-      const ObDASScanCtDef *rowkey_vid_ctdef = vec_aux_ctdef_->get_vec_aux_tbl_ctdef(vec_aux_ctdef_->get_rowkey_vid_tbl_idx(), ObTSCIRScanType::OB_VEC_ROWKEY_VID_SCAN);
-      int64_t batch_row_count = vec_aux_rtdef_->eval_ctx_->max_batch_size_ > 0 ?
-                                min(vec_aux_rtdef_->eval_ctx_->max_batch_size_, ObVectorParamData::VI_PARAM_DATA_BATCH_SIZE) :
-                                ObVectorParamData::VI_PARAM_DATA_BATCH_SIZE;
-      bool index_end = false;
-      bool is_pre_filter_end = false;
-      while (OB_SUCC(ret) && !index_end && !is_pre_filter_end) {
-        bool add_brute = (brute_cnt + batch_row_count) < MAX_HNSW_BRUTE_FORCE_SIZE;
-        if (!is_vectorized) {
-          int64_t fetched_row_cnt = 0;
-          for (int i = 0; OB_SUCC(ret) && i < batch_row_count && !is_pre_filter_end; ++i) {
-            int64_t vid = 0;
-            if (OB_FAIL(get_vid_from_rowkey_vid_table(vid))) {
-              if (OB_UNLIKELY(OB_ITER_END != ret)) {
-              }
-              index_end = true;
-            } else if (OB_FALSE_IT(++fetched_row_cnt)) {
-            } else if (go_brute_force_ && add_brute && brute_cnt < MAX_HNSW_BRUTE_FORCE_SIZE) {
-              vids[brute_cnt] = vid;
-              ++brute_cnt;
-            } else if (ada_ctx->is_range_prefilter()) {
-              is_pre_filter_end = true;
-              go_brute_force_ = false;
-            } else {
-              // brute_cnt + batch_row_count already > MAX_HNSW_BRUTE_FORCE_SIZE
-              // do not choose brue force, just add vids to bitmap
-              if (go_brute_force_) {
-                go_brute_force_ = false;
-                lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapADPI"));
-                for (int j = 0; OB_SUCC(ret) && j < brute_cnt; ++j) {
-                  if (OB_FAIL(adaptor->add_extra_valid_vid_without_malloc_guard(ada_ctx, vids[j]))) {
-                  }
-                }
-              }
-              if (OB_FAIL(ret)) {
-              } else if (OB_FAIL(adaptor->add_extra_valid_vid(ada_ctx, vid))) {
-              }
-            }
-          }
-          // Count rows that were really produced instead of the batch capacity,
-          // otherwise check_pre_filter_need_retry() sees an inflated scan count
-          // and computes a pre-selectivity larger than the real one.
-          adaptive_ctx_.pre_scan_row_cnt_ += fetched_row_cnt;
-        } else {
-          rowkey_vid_iter_->clear_evaluated_flag();
-          int64_t scan_row_cnt = 0;
-          if (OB_FAIL(rowkey_vid_iter_->get_next_rows(scan_row_cnt, batch_row_count))) {
-            if (OB_ITER_END != ret) {
+    go_brute_force_ = true;
+    if (is_ipivf()) {
+      go_brute_force_ = false;
+    }
+    const ObDASScanCtDef *rowkey_vid_ctdef = vec_aux_ctdef_->get_vec_aux_tbl_ctdef(vec_aux_ctdef_->get_rowkey_vid_tbl_idx(), ObTSCIRScanType::OB_VEC_ROWKEY_VID_SCAN);
+    int64_t batch_row_count = vec_aux_rtdef_->eval_ctx_->max_batch_size_ > 0 ?
+                              min(vec_aux_rtdef_->eval_ctx_->max_batch_size_, ObVectorParamData::VI_PARAM_DATA_BATCH_SIZE) :
+                              ObVectorParamData::VI_PARAM_DATA_BATCH_SIZE;
+    bool index_end = false;
+    bool is_pre_filter_end = false;
+    while (OB_SUCC(ret) && !index_end && !is_pre_filter_end) {
+      bool add_brute = (vids.count() + batch_row_count) < MAX_HNSW_BRUTE_FORCE_SIZE;
+      if (!is_vectorized) {
+        int64_t fetched_row_cnt = 0;
+        for (int i = 0; OB_SUCC(ret) && i < batch_row_count && !is_pre_filter_end; ++i) {
+          int64_t vid = 0;
+          if (OB_FAIL(get_vid_from_rowkey_vid_table(vid))) {
+            if (OB_UNLIKELY(OB_ITER_END != ret)) {
             }
             index_end = true;
-          }
-
-          if (OB_FAIL(ret) && OB_ITER_END != ret) {
-          } else if (scan_row_cnt > 0) {
-            adaptive_ctx_.pre_scan_row_cnt_ += scan_row_cnt;
-            ret = OB_SUCCESS;
-          }
-
-          if (OB_SUCC(ret)) {
-            ObExpr *vid_expr = vec_aux_ctdef_->inv_scan_vec_id_col_;
-            ObDatum *vid_datum = vid_expr->locate_batch_datums(*vec_aux_rtdef_->eval_ctx_);
-            if (go_brute_force_ && add_brute && (brute_cnt + scan_row_cnt < MAX_HNSW_BRUTE_FORCE_SIZE)) {
-              for (int64_t i = 0; OB_SUCC(ret) && i < scan_row_cnt; ++i) {
-                int64_t vid = vid_datum[i].get_int();
-                vids[brute_cnt] = vid;
-                ++brute_cnt;
-              }
-            } else if (ada_ctx->is_range_prefilter()) {
-              is_pre_filter_end = true;
+          } else if (OB_FALSE_IT(++fetched_row_cnt)) {
+          } else if (go_brute_force_ && add_brute && vids.count() < MAX_HNSW_BRUTE_FORCE_SIZE) {
+            if (OB_FAIL(append_pre_filter_vid(vids, vid))) {
+            }
+          } else if (ada_ctx->is_range_prefilter()) {
+            is_pre_filter_end = true;
+            go_brute_force_ = false;
+          } else {
+            // vids.count() + batch_row_count already > MAX_HNSW_BRUTE_FORCE_SIZE
+            // do not choose brue force, just add vids to bitmap
+            if (go_brute_force_) {
               go_brute_force_ = false;
-            } else {
               lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapADPI"));
-
-              // first, add vids into bitmap
-              if (go_brute_force_) {
-                go_brute_force_ = false;
-                for (int j = 0; OB_SUCC(ret) && j < brute_cnt; ++j) {
-                  if (OB_FAIL(adaptor->add_extra_valid_vid(ada_ctx, vids[j]))) {
-                  }
+              for (int j = 0; OB_SUCC(ret) && j < vids.count(); ++j) {
+                if (OB_FAIL(adaptor->add_extra_valid_vid_without_malloc_guard(ada_ctx, vids[j]))) {
                 }
               }
-              // then add this batch into bitmap
-              for (int64_t i = 0; OB_SUCC(ret) && i < scan_row_cnt; ++i) {
-                int64_t vid = vid_datum[i].get_int();
-                if (OB_FAIL(adaptor->add_extra_valid_vid_without_malloc_guard(ada_ctx, vid))) {
+            }
+            if (OB_FAIL(ret)) {
+            } else if (OB_FAIL(adaptor->add_extra_valid_vid(ada_ctx, vid))) {
+            }
+          }
+        }
+        // Count rows that were really produced instead of the batch capacity,
+        // otherwise check_pre_filter_need_retry() sees an inflated scan count
+        // and computes a pre-selectivity larger than the real one.
+        adaptive_ctx_.pre_scan_row_cnt_ += fetched_row_cnt;
+      } else {
+        rowkey_vid_iter_->clear_evaluated_flag();
+        int64_t scan_row_cnt = 0;
+        if (OB_FAIL(rowkey_vid_iter_->get_next_rows(scan_row_cnt, batch_row_count))) {
+          if (OB_ITER_END != ret) {
+          }
+          index_end = true;
+        }
+
+        if (OB_FAIL(ret) && OB_ITER_END != ret) {
+        } else if (scan_row_cnt > 0) {
+          adaptive_ctx_.pre_scan_row_cnt_ += scan_row_cnt;
+          ret = OB_SUCCESS;
+        }
+
+        if (OB_SUCC(ret)) {
+          ObExpr *vid_expr = vec_aux_ctdef_->inv_scan_vec_id_col_;
+          ObDatum *vid_datum = vid_expr->locate_batch_datums(*vec_aux_rtdef_->eval_ctx_);
+          if (go_brute_force_ && add_brute && (vids.count() + scan_row_cnt < MAX_HNSW_BRUTE_FORCE_SIZE)) {
+            for (int64_t i = 0; OB_SUCC(ret) && i < scan_row_cnt; ++i) {
+              int64_t vid = vid_datum[i].get_int();
+              if (OB_FAIL(append_pre_filter_vid(vids, vid))) {
+              }
+            }
+          } else if (ada_ctx->is_range_prefilter()) {
+            is_pre_filter_end = true;
+            go_brute_force_ = false;
+          } else {
+            lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapADPI"));
+
+            // first, add vids into bitmap
+            if (go_brute_force_) {
+              go_brute_force_ = false;
+              for (int j = 0; OB_SUCC(ret) && j < vids.count(); ++j) {
+                if (OB_FAIL(adaptor->add_extra_valid_vid(ada_ctx, vids[j]))) {
                 }
+              }
+            }
+            // then add this batch into bitmap
+            for (int64_t i = 0; OB_SUCC(ret) && i < scan_row_cnt; ++i) {
+              int64_t vid = vid_datum[i].get_int();
+              if (OB_FAIL(adaptor->add_extra_valid_vid_without_malloc_guard(ada_ctx, vid))) {
               }
             }
           }
         }
-        if (OB_FAIL(ret)) {
-        } else if (can_retry_ && !go_brute_force_ && OB_FAIL(check_pre_filter_need_retry())) {
-        }
-      } // end while
-    }
+      }
+      if (OB_FAIL(ret)) {
+      } else if (can_retry_ && !go_brute_force_ && OB_FAIL(check_pre_filter_need_retry())) {
+      }
+    } // end while
     if (OB_ITER_END != ret && OB_SUCCESS != ret) {
     } else {
       ret = OB_SUCCESS;
@@ -2014,8 +2021,7 @@ int ObDASHNSWScanIter::get_relevance(ObIAllocator &allocator, ObIArray<double*> 
 int ObDASHNSWScanIter::get_vid_from_idx_filter(
     ObVectorQueryAdaptorResultContext *ada_ctx,
     ObPluginVectorIndexAdaptor* adaptor,
-    int64_t *&vids,
-    int &brute_cnt,
+    PreFilterVids &vids,
     bool is_vectorized,
     int64_t batch_row_count)
 {
@@ -2091,16 +2097,16 @@ int ObDASHNSWScanIter::get_vid_from_idx_filter(
         } else if (OB_FAIL(get_vid_from_rowkey_vid_table(vid))) {
           if (OB_UNLIKELY(OB_ITER_END != ret)) {
           }
-        } else if (go_brute_force_ && brute_cnt + batch_row_count < MAX_HNSW_BRUTE_FORCE_SIZE) {
-          vids[brute_cnt] = vid;
-          brute_cnt++;
+        } else if (go_brute_force_ && vids.count() + batch_row_count < MAX_HNSW_BRUTE_FORCE_SIZE) {
+          if (OB_FAIL(append_pre_filter_vid(vids, vid))) {
+          }
         } else {
-          // brute_cnt + batch_row_count already > MAX_HNSW_BRUTE_FORCE_SIZE
+          // vids.count() + batch_row_count already > MAX_HNSW_BRUTE_FORCE_SIZE
           // do not choose brue force, just add vids to bitmap
           if (go_brute_force_) {
             go_brute_force_ = false;
             lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapADPI"));
-            for (int j = 0; OB_SUCC(ret) && j < brute_cnt; ++j) {
+            for (int j = 0; OB_SUCC(ret) && j < vids.count(); ++j) {
               if (OB_FAIL(adaptor->add_extra_valid_vid_without_malloc_guard(ada_ctx, vids[j]))) {
               }
             }
@@ -2133,12 +2139,11 @@ int ObDASHNSWScanIter::get_vid_from_idx_filter(
         ObExpr *vid_expr = vec_aux_ctdef_->inv_scan_vec_id_col_;
         ObDatum *vid_datum = vid_expr->locate_batch_datums(*vec_aux_rtdef_->eval_ctx_);
 
-        if (go_brute_force_ && brute_cnt + scan_row_cnt < MAX_HNSW_BRUTE_FORCE_SIZE) {
+        if (go_brute_force_ && vids.count() + scan_row_cnt < MAX_HNSW_BRUTE_FORCE_SIZE) {
           for (int64_t i = 0; OB_SUCC(ret) && i < scan_row_cnt; ++i) {
             int64_t vid = vid_datum[i].get_int();
-            vids[brute_cnt] = vid;
-            brute_cnt++;
-            if (if_add_relevance && i >= relevance_record.count()) {
+            if (OB_FAIL(append_pre_filter_vid(vids, vid))) {
+            } else if (if_add_relevance && i >= relevance_record.count()) {
               ret = OB_ERR_UNEXPECTED;
               LOG_WARN("unexpected vid count", K(vec_aux_ctdef_->relevance_col_cnt_), K(relevance_record.count()), K(scan_row_cnt));
             } else if (if_add_relevance && OB_FAIL(add_one_relevance(vid, relevance_record.at(i)))) {
@@ -2149,7 +2154,7 @@ int ObDASHNSWScanIter::get_vid_from_idx_filter(
           // first, add vids into bitmap
           if (go_brute_force_) {
             go_brute_force_ = false;
-            for (int j = 0; OB_SUCC(ret) && j < brute_cnt; ++j) {
+            for (int j = 0; OB_SUCC(ret) && j < vids.count(); ++j) {
               if (OB_FAIL(adaptor->add_extra_valid_vid(ada_ctx, vids[j]))) {
               }
             }
@@ -2202,8 +2207,7 @@ int ObDASHNSWScanIter::get_pk_increment(int64_t &vid)
 int ObDASHNSWScanIter::get_pk_increment_from_idx_filter(
     ObVectorQueryAdaptorResultContext *ada_ctx,
     ObPluginVectorIndexAdaptor* adaptor,
-    int64_t *&vids,
-    int &brute_cnt,
+    PreFilterVids &vids,
     bool is_vectorized,
     int64_t batch_row_count)
 {
@@ -2228,21 +2232,20 @@ int ObDASHNSWScanIter::get_pk_increment_from_idx_filter(
           index_end = true;
         } else if (if_add_relevance && OB_FAIL(get_relevance(vec_op_alloc_, relevance_record))) {
         } else if (OB_FAIL(get_pk_increment(vid))) {
-        } else if (go_brute_force_ && brute_cnt + 1 < MAX_HNSW_BRUTE_FORCE_SIZE) {
-          vids[brute_cnt] = vid;
-          brute_cnt++;
-          if (if_add_relevance && i >= relevance_record.count()) {
+        } else if (go_brute_force_ && vids.count() + 1 < MAX_HNSW_BRUTE_FORCE_SIZE) {
+          if (OB_FAIL(append_pre_filter_vid(vids, vid))) {
+          } else if (if_add_relevance && i >= relevance_record.count()) {
             ret = OB_ERR_UNEXPECTED;
             LOG_WARN("unexpected vid count", K(vec_aux_ctdef_->relevance_col_cnt_), K(relevance_record.count()));
           } else if (if_add_relevance && OB_FAIL(add_one_relevance(vid, relevance_record.at(i)))) {
           }
         } else {
-          // brute_cnt + batch_row_count already > MAX_HNSW_BRUTE_FORCE_SIZE
+          // vids.count() + batch_row_count already > MAX_HNSW_BRUTE_FORCE_SIZE
           // do not choose brue force, just add vids to bitmap
           if (go_brute_force_) {
             go_brute_force_ = false;
             lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapADPI"));
-            for (int j = 0; OB_SUCC(ret) && j < brute_cnt; ++j) {
+            for (int j = 0; OB_SUCC(ret) && j < vids.count(); ++j) {
               if (OB_FAIL(adaptor->add_extra_valid_vid_without_malloc_guard(ada_ctx, vids[j]))) {
               }
             }
@@ -2278,21 +2281,20 @@ int ObDASHNSWScanIter::get_pk_increment_from_idx_filter(
           int64_t vid = 0;
           if (OB_FAIL(get_pk_increment(vid))) {
           } else if (if_add_relevance && OB_FAIL(get_relevance(vec_op_alloc_, relevance_record))) {
-          } else if (go_brute_force_ && brute_cnt + scan_row_cnt < MAX_HNSW_BRUTE_FORCE_SIZE) {
-            vids[brute_cnt] = vid;
-            brute_cnt++;
-            if (if_add_relevance && i >= relevance_record.count()) {
+          } else if (go_brute_force_ && vids.count() + scan_row_cnt < MAX_HNSW_BRUTE_FORCE_SIZE) {
+            if (OB_FAIL(append_pre_filter_vid(vids, vid))) {
+            } else if (if_add_relevance && i >= relevance_record.count()) {
               ret = OB_ERR_UNEXPECTED;
               LOG_WARN("unexpected vid count", K(vec_aux_ctdef_->relevance_col_cnt_), K(relevance_record.count()), K(scan_row_cnt));
             } else if (if_add_relevance && OB_FAIL(add_one_relevance(vid, relevance_record.at(i)))) {
             }
           } else {
-            // brute_cnt + batch_row_count already > MAX_HNSW_BRUTE_FORCE_SIZE
+            // vids.count() + batch_row_count already > MAX_HNSW_BRUTE_FORCE_SIZE
             // do not choose brue force, just add vids to bitmap
             if (go_brute_force_) {
               go_brute_force_ = false;
               lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapADPI"));
-              for (int j = 0; OB_SUCC(ret) && j < brute_cnt; ++j) {
+              for (int j = 0; OB_SUCC(ret) && j < vids.count(); ++j) {
                 if (OB_FAIL(adaptor->add_extra_valid_vid_without_malloc_guard(ada_ctx, vids[j]))) {
                 }
               }
@@ -2331,8 +2333,7 @@ int ObDASHNSWScanIter::init_rel_map(ObPluginVectorIndexAdaptor* adaptor)
 int ObDASHNSWScanIter::process_adaptor_state_pre_filter_with_idx_filter(
     ObVectorQueryAdaptorResultContext *ada_ctx,
     ObPluginVectorIndexAdaptor* adaptor,
-    int64_t *&vids,
-    int &brute_cnt,
+    PreFilterVids &vids,
     bool is_vectorized)
 {
   int ret = OB_SUCCESS;
@@ -2342,21 +2343,16 @@ int ObDASHNSWScanIter::process_adaptor_state_pre_filter_with_idx_filter(
   } else if (use_vid_ && OB_ISNULL(rowkey_vid_iter_)) {
     ret = OB_ERR_UNEXPECTED;
   } else {
-    vids = nullptr;
-    brute_cnt = 0;
-    ObArenaAllocator &allocator = mem_context_->get_arena_allocator();
     int64_t batch_row_count = vec_aux_rtdef_->eval_ctx_->max_batch_size_ > 0 ?
                                 min(vec_aux_rtdef_->eval_ctx_->max_batch_size_, ObVectorParamData::VI_PARAM_DATA_BATCH_SIZE) :
                                 ObVectorParamData::VI_PARAM_DATA_BATCH_SIZE;
     ObVidBound bound;
     if (OB_FAIL(adaptor->get_vid_bound(bound))) {
     } else if (!ada_ctx->is_prefilter_valid() && OB_FAIL(ada_ctx->init_prefilter(bound.min_vid_, bound.max_vid_))) {
-    } else if (OB_ISNULL(vids = static_cast<int64_t *>(allocator.alloc(sizeof(int64_t) * MAX_HNSW_BRUTE_FORCE_SIZE)))) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
     } else if (use_vid_) {
-      ret = get_vid_from_idx_filter(ada_ctx, adaptor, vids, brute_cnt, is_vectorized, batch_row_count);
+      ret = get_vid_from_idx_filter(ada_ctx, adaptor, vids, is_vectorized, batch_row_count);
     } else {
-      ret = get_pk_increment_from_idx_filter(ada_ctx, adaptor, vids, brute_cnt, is_vectorized, batch_row_count);
+      ret = get_pk_increment_from_idx_filter(ada_ctx, adaptor, vids, is_vectorized, batch_row_count);
     }
   }
 

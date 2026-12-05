@@ -31,6 +31,7 @@
 #include "sql/monitor/show_trace/ob_show_trace.h"
 #include "sql/engine/ob_exec_context.h"
 #include "sql/session/ob_system_variable.h"
+#include "share/system_variable/ob_sys_var_class_type.h"
 #include "lib/charset/ob_charset.h"
 
 using namespace oceanbase::rpc;
@@ -48,7 +49,8 @@ namespace
 // Conservative, allocation free scanner used by the short-connection control
 // statement fast paths. The evaluation client issues a fixed set of plain
 // control statements before every query:
-//   connect -> 5 x SET SESSION -> START TRANSACTION WITH CONSISTENT SNAPSHOT
+//   connect (SET NAMES <charset>)
+//   -> 5 x SET SESSION -> START TRANSACTION WITH CONSISTENT SNAPSHOT
 //   -> snapshot SELECT -> search SQL -> ROLLBACK -> disconnect
 // Parsing / resolving / executing those statements through the bison based
 // pipeline dominates their DB CPU. The helpers below only recognize the exact
@@ -831,7 +833,53 @@ void ObMPQuery::check_is_set_session_fast_cmd(const ObString &sql,
   if (!scanner.match_keyword("set")) {
     return;
   }
-  if (!scanner.skip_blank_required() || !scanner.match_keyword("session")) {
+  if (!scanner.skip_blank_required()) {
+    return;
+  }
+  // MySQL compatible clients (e.g. PyMySQL) issue a plain "SET NAMES <charset>"
+  // on every new connection, before the fixed SET SESSION sequence. Only the
+  // single charset identifier form without COLLATE / DEFAULT is accepted; the
+  // charset/collation validation below mirrors ObSetNamesResolver/Executor and
+  // anything that would be rejected there falls back to the regular parser.
+  if (scanner.match_keyword("names")) {
+    if (!scanner.skip_blank_required()) {
+      return;
+    }
+    ObString charset_name;
+    if (!scanner.read_identifier(charset_name)) {
+      return;
+    }
+    scanner.skip_blank();
+    if (!scanner.at_end()) {
+      return;
+    }
+    const ObCharsetType cs_type = ObCharset::charset_type(charset_name);
+    if (CHARSET_INVALID == cs_type) {
+      // Unknown charset: let the regular path report OB_ERR_UNKNOWN_CHARSET.
+      return;
+    }
+    const ObCollationType coll_type = ObCharset::get_default_collation(cs_type);
+    if (!ObCharset::is_valid_collation(coll_type)) {
+      return;
+    }
+    if (ObCharset::get_charset(coll_type)->mbminlen > 1) {
+      // ObSetNamesResolver rejects multi byte minimum length charsets with
+      // OB_ERR_WRONG_VALUE_FOR_VAR, keep that path authoritative.
+      return;
+    }
+    if (!ObCharset::is_valid_connection_collation(coll_type)) {
+      // ObSetNamesExecutor reports OB_NOT_SUPPORTED here.
+      return;
+    }
+    info.kind_ = SetSessionFastInfo::SET_NAMES;
+    info.var_name_ = ObString::make_string("character_set_client");
+    // ObSetNamesExecutor sets character_set_client, character_set_results,
+    // character_set_connection and collation_connection to this same value
+    // when no COLLATE clause is given.
+    info.int_val_ = static_cast<int64_t>(coll_type);
+    return;
+  }
+  if (!scanner.match_keyword("session")) {
     return;
   }
   if (!scanner.skip_blank_required()) {
@@ -956,7 +1004,12 @@ int ObMPQuery::do_process_set_session_fast(ObSQLSessionInfo &session,
                        allocator, *sql_proxy);
       exec_ctx.set_my_session(&session);
       exec_ctx.set_sql_ctx(&ctx_);
-      if (OB_FAIL(exec_ctx.create_physical_plan_ctx())) {
+      if (SetSessionFastInfo::SET_NAMES == info.kind_) {
+        // Charset and default collation were already validated by the scanner
+        // with the same ObCharset predicates ObSetNamesResolver/Executor use,
+        // and the four session variables can be updated without a plan context.
+        validated = true;
+      } else if (OB_FAIL(exec_ctx.create_physical_plan_ctx())) {
         // Fall back, the regular path can still succeed.
       } else {
         exec_ctx.get_physical_plan_ctx()->set_cur_time(ObTimeUtility::current_time());
@@ -1013,10 +1066,16 @@ int ObMPQuery::do_process_set_session_fast(ObSQLSessionInfo &session,
          */
         ObReqTimeGuard req_timeinfo_guard;
         session.reset_plsql_exec_time();
-        // The resolver sets T_VARIABLE_SET for a plain SET statement and leaves
-        // the session statement type untouched for the SET TRANSACTION form.
-        session.set_stmt_type(SetSessionFastInfo::TX_ISOLATION == info.kind_
-                              ? stmt::T_NONE : stmt::T_VARIABLE_SET);
+        // The resolver sets T_VARIABLE_SET for a plain SET statement, leaves
+        // the session statement type untouched for the SET TRANSACTION form
+        // and resolves SET NAMES to its own statement type.
+        stmt::StmtType fast_stmt_type = stmt::T_VARIABLE_SET;
+        if (SetSessionFastInfo::TX_ISOLATION == info.kind_) {
+          fast_stmt_type = stmt::T_NONE;
+        } else if (SetSessionFastInfo::SET_NAMES == info.kind_) {
+          fast_stmt_type = stmt::T_SET_NAMES;
+        }
+        session.set_stmt_type(fast_stmt_type);
         audit_record.try_cnt_++;
         {
           audit_record.exec_record_.record_start();
@@ -1037,14 +1096,22 @@ int ObMPQuery::do_process_set_session_fast(ObSQLSessionInfo &session,
           need_response_error = false;
           ctx_.is_show_trace_stmt_ = false;
           sql::ObTraceSpanGuard exec_span(&session, sql::TRACE_SQL_EXECUTE);
-          if (OB_FAIL(sys_var->session_update(exec_ctx, set_var, validated_obj))) {
-            need_response_error = true;
-            LOG_WARN("failed to update session sys var by fast path", K(ret),
-                     K(info.var_name_), K(validated_obj));
+          if (SetSessionFastInfo::SET_NAMES == info.kind_) {
+            // Same four system variable updates as ObSetNamesExecutor performs
+            // for "SET NAMES <charset>" without a COLLATE clause.
+            const int64_t coll_val = info.int_val_;
+            if (OB_FAIL(session.update_sys_variable(SYS_VAR_CHARACTER_SET_CLIENT, coll_val))) {
+            } else if (OB_FAIL(session.update_sys_variable(SYS_VAR_CHARACTER_SET_RESULTS, coll_val))) {
+            } else if (OB_FAIL(session.update_sys_variable(SYS_VAR_CHARACTER_SET_CONNECTION, coll_val))) {
+            } else if (OB_FAIL(session.update_sys_variable(SYS_VAR_COLLATION_CONNECTION, coll_val))) {
+            }
+          } else if (OB_FAIL(sys_var->session_update(exec_ctx, set_var, validated_obj))) {
           } else if (OB_FAIL(sys_var->update(exec_ctx, set_var, validated_obj))) {
+          }
+          if (OB_FAIL(ret)) {
             need_response_error = true;
             LOG_WARN("failed to update session sys var by fast path", K(ret),
-                     K(info.var_name_), K(validated_obj));
+                     K(info.var_name_));
           }
           if (OB_SUCC(ret)) {
             ObOKPParam ok_param;
@@ -1086,7 +1153,8 @@ int ObMPQuery::do_process_set_session_fast(ObSQLSessionInfo &session,
 
     {
       audit_record.exec_record_.record_end();
-      audit_record.stmt_type_ = stmt::T_VARIABLE_SET;
+      audit_record.stmt_type_ = (SetSessionFastInfo::SET_NAMES == info.kind_)
+          ? stmt::T_SET_NAMES : stmt::T_VARIABLE_SET;
       audit_record.update_event_stage_state();
     }
     if (enable_sqlstat) {

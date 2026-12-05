@@ -105,6 +105,7 @@ private:
   //   SET SESSION ob_query_timeout=<int literal>
   //   SET SESSION ob_trx_timeout=<int literal>
   //   SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ
+  //   SET NAMES <charset>                       (plain identifier charset only)
   // Only an exact keyword sequence plus a plain literal is accepted; any other
   // shape (multi statement, comment, expression, user variable, unknown
   // variable, extra assignment, other isolation level ...) makes the caller
@@ -119,6 +120,8 @@ private:
       OB_QUERY_TIMEOUT,
       OB_TRX_TIMEOUT,
       TX_ISOLATION,
+      // SET NAMES <charset> (issued by MySQL compatible clients on connect)
+      SET_NAMES,
     };
     SetSessionFastInfo() : kind_(NONE), var_name_(), str_val_(), int_val_(0) {}
     void reset()
@@ -135,6 +138,8 @@ private:
     // string literal without the quoting characters, points into the request
     // packet buffer and thus stays valid for the lifetime of the statement
     common::ObString str_val_;
+    // integer literal for the two timeout variables, default collation type for
+    // SET NAMES
     int64_t int_val_;
   };
   void check_is_set_session_fast_cmd(const common::ObString &sql,

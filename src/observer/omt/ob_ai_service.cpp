@@ -46,7 +46,7 @@ namespace
 {
 
 static const int64_t AI_WORKER_RECOVERY_SCAN_US = 60 * 1000 * 1000;
-static const int64_t AI_WORKER_ERROR_BACKOFF_US = 100 * 1000;
+static const int64_t AI_WORKER_ERROR_BACKOFF_US = 10 * 1000;
 static const int64_t AI_WORKER_BATCH_TASK_COUNT = 256;
 static const int64_t AI_WORKER_MAX_INPUT_BYTES = 3 * 1024 * 1024;
 static const int64_t AI_WORKER_MAX_BATCH_INPUT_BYTES = 8 * 1024 * 1024;
@@ -821,15 +821,24 @@ int select_current_ai_tasks(observer::ObInnerSQLConnection &conn,
   return ret;
 }
 
+// Publish one group of AI values with a single UPDATE. When with_guard is set
+// the pending guards of the whole group are folded into the WHERE clause, so
+// this UPDATE both locks the base row and verifies that every request still
+// belongs to this worker; published then tells the caller whether the whole
+// group was still current. Without the guard the caller has already locked and
+// filtered the base row, and only exactly one affected row is acceptable.
 int update_ai_results(observer::ObInnerSQLConnection &conn,
                       const schema::ObDatabaseSchema &database_schema,
                       const schema::ObTableSchema &base_schema,
                       const ObString &rowkey_predicate,
-                      const ObIArray<const ObAIWorkerTaskResult *> &tasks)
+                      const ObString &request_hex,
+                      const ObIArray<const ObAIWorkerTaskResult *> &tasks,
+                      const bool with_guard, bool &published)
 {
   int ret = OB_SUCCESS;
   int64_t base_affected_rows = 0;
   ObSqlString update_sql;
+  published = false;
   if (tasks.empty()) {
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(update_sql.append("UPDATE "))) {
@@ -880,10 +889,27 @@ int update_ai_results(observer::ObInnerSQLConnection &conn,
                                       rowkey_predicate.ptr()))) {
     LOG_WARN("failed to append AI writeback rowkey", K(ret));
   }
+  for (int64_t i = 0; OB_SUCC(ret) && with_guard && i < tasks.count(); ++i) {
+    const ObAIWorkerTaskResult &task = *tasks.at(i);
+    if (OB_ISNULL(task.schema_)) {
+      ret = OB_ERR_UNEXPECTED;
+      LOG_WARN("AI writeback guard metadata is missing", K(ret), K(i));
+    } else if (OB_FAIL(update_sql.append(" AND "))) {
+      LOG_WARN("failed to append AI writeback guard delimiter", K(ret));
+    } else if (OB_FAIL(append_ai_writeback_guard(
+                   update_sql, base_schema, *task.schema_, request_hex))) {
+      LOG_WARN("failed to append AI writeback guard", K(ret));
+    }
+  }
   if (OB_SUCC(ret) && OB_FAIL(conn.execute_write(update_sql.string(), base_affected_rows))) {
     LOG_WARN("failed to publish AI results", K(ret), K(update_sql));
-  } else if (OB_SUCC(ret) && base_affected_rows != 1) {
+  } else if (OB_SUCC(ret) && !with_guard && base_affected_rows != 1) {
     ret = OB_EAGAIN;
+  } else if (OB_SUCC(ret) && with_guard && base_affected_rows > 1) {
+    // The rowkey predicate identifies exactly one base row.
+    ret = OB_EAGAIN;
+  } else if (OB_SUCC(ret)) {
+    published = base_affected_rows == 1;
   }
   return ret;
 }
@@ -986,23 +1012,48 @@ int writeback_ai_task_group(observer::ObInnerSQLConnection &conn,
     if (OB_FAIL(lock_ai_definitions(conn, table_id, tasks, current))) {
       LOG_WARN("failed to lock AI definitions", K(ret), K(table_id));
     }
-    if (OB_SUCC(ret) && !current.empty()
-        && OB_FAIL(select_current_ai_tasks(conn, database_schema, base_schema, rowkey_predicate,
-                                           request_hex, current))) {
-      LOG_WARN("failed to verify AI request on the base row", K(ret), K(table_id));
-    } else if (OB_SUCC(ret) && !current.empty()
-               && OB_FAIL(update_ai_results(conn, database_schema, base_schema, rowkey_predicate, current))) {
+    // Every definition is still current, so publish the whole group with one
+    // guarded UPDATE: its WHERE clause carries the pending guards of all tasks,
+    // which both takes the base row lock and proves that each request still
+    // belongs to this worker. This replaces the separate locked guard SELECT
+    // plus the unguarded UPDATE in the common case.
+    bool published_group = false;
+    if (OB_SUCC(ret) && !current.empty() && current.count() == tasks.count()) {
+      if (OB_FAIL(update_ai_results(conn, database_schema, base_schema, rowkey_predicate,
+                                    request_hex, current, true /*with_guard*/, published_group))) {
+        LOG_WARN("failed to publish guarded AI results", K(ret), K(table_id));
+      }
+    }
+    // At least one pending guard no longer matches (concurrent update, newer
+    // request or definition change): re-read the guards under the row lock and
+    // publish only the values that survived.
+    if (OB_SUCC(ret) && !current.empty() && !published_group) {
+      bool fallback_published = false;
+      if (OB_FAIL(select_current_ai_tasks(conn, database_schema, base_schema, rowkey_predicate,
+                                          request_hex, current))) {
+        LOG_WARN("failed to verify AI request on the base row", K(ret), K(table_id));
+      } else if (!current.empty()
+                 && OB_FAIL(update_ai_results(conn, database_schema, base_schema, rowkey_predicate,
+                                              request_hex, current, false /*with_guard*/,
+                                              fallback_published))) {
+      }
     }
     ObSEArray<uint64_t, 4> published_columns;
     ObSEArray<uint64_t, 4> stale_columns;
-    int64_t published_idx = 0;
-    for (int64_t i = 0; OB_SUCC(ret) && i < tasks.count(); ++i) {
-      const ObAIWorkerTaskResult &task = tasks.at(i);
-      if (published_idx < current.count() && current.at(published_idx) == &task) {
-        OZ(published_columns.push_back(task.column_id_));
-        ++published_idx;
-      } else {
-        OZ(stale_columns.push_back(task.column_id_));
+    if (published_group) {
+      for (int64_t i = 0; OB_SUCC(ret) && i < tasks.count(); ++i) {
+        OZ(published_columns.push_back(tasks.at(i).column_id_));
+      }
+    } else {
+      int64_t published_idx = 0;
+      for (int64_t i = 0; OB_SUCC(ret) && i < tasks.count(); ++i) {
+        const ObAIWorkerTaskResult &task = tasks.at(i);
+        if (published_idx < current.count() && current.at(published_idx) == &task) {
+          OZ(published_columns.push_back(task.column_id_));
+          ++published_idx;
+        } else {
+          OZ(stale_columns.push_back(task.column_id_));
+        }
       }
     }
     OZ(delete_ai_task_subset(conn, table_id, request_hex, lease_hex, published_columns, true));
@@ -1185,7 +1236,8 @@ int load_ai_task_group_schema(schema::ObSchemaGetterGuard &schema_guard,
   return ret;
 }
 
-int process_ai_task_batch(std::mutex &claim_mutex, bool &did_work, int64_t &next_wait_us)
+int process_ai_task_batch(std::mutex &claim_mutex, bool &did_work, int64_t &next_wait_us,
+                          share::IAIColumnTaskNotifier &notifier)
 {
   int ret = OB_SUCCESS;
   ObArenaAllocator allocator("AIColumnWorker");
@@ -1217,6 +1269,13 @@ int process_ai_task_batch(std::mutex &claim_mutex, bool &did_work, int64_t &next
       }
     }
     conn->set_user_timeout(0);
+  }
+
+  if (OB_SUCC(ret) && did_work) {
+    // The claim transaction above has committed and claim_mutex_ is released.
+    // Let one more worker claim the next batch while this worker spends time in
+    // the model calls. wakeup() must not be called while holding worker_cond_.
+    notifier.wakeup();
   }
 
   if (OB_SUCC(ret) && did_work) {
@@ -1366,7 +1425,11 @@ int ObAiService::start()
 void ObAiService::stop()
 {
   ObThreadPool::stop();
-  wakeup();
+  // wakeup() only signals one worker, so every worker must be released here.
+  // Holding worker_cond_ closes the race with a worker that is about to wait:
+  // it re-checks has_set_stop() under the same lock before sleeping.
+  ObThreadCondGuard guard(worker_cond_);
+  worker_cond_.broadcast();
 }
 
 void ObAiService::wait()
@@ -1397,7 +1460,15 @@ void ObAiService::run1()
     const int ret = process_one_round_(did_work, next_wait_us);
     if (OB_SUCCESS != ret) {
       LOG_WARN("AI worker round failed", K(ret));
-      wait_for_work_(AI_WORKER_ERROR_BACKOFF_US, generation);
+      // A round that claimed a batch has already bumped wakeup_generation_ to
+      // wake another worker, which would skip the backoff for this failed
+      // round. Re-read the generation so retries stay rate limited.
+      uint64_t backoff_generation = 0;
+      {
+        ObThreadCondGuard guard(worker_cond_);
+        backoff_generation = wakeup_generation_;
+      }
+      wait_for_work_(AI_WORKER_ERROR_BACKOFF_US, backoff_generation);
     } else if (!did_work) {
       wait_for_work_(next_wait_us, generation);
     }
@@ -1407,8 +1478,10 @@ void ObAiService::run1()
 void ObAiService::wakeup()
 {
   ObThreadCondGuard guard(worker_cond_);
+  // One worker is enough: claim_mutex_ serializes claims and a successful claim
+  // wakes another worker, so pending batches are still claimed in parallel.
   ++wakeup_generation_;
-  worker_cond_.broadcast();
+  worker_cond_.signal();
 }
 
 void ObAiService::wait_for_work_(const int64_t wait_us, const uint64_t generation)
@@ -1427,7 +1500,7 @@ int ObAiService::process_one_round_(bool &did_work, int64_t &next_wait_us)
   if (OB_ISNULL(GCTX.schema_service_)) {
     ret = OB_NOT_INIT;
     LOG_WARN("schema service is null for AI worker", K(ret));
-  } else if (OB_FAIL(process_ai_task_batch(claim_mutex_, did_work, next_wait_us))) {
+  } else if (OB_FAIL(process_ai_task_batch(claim_mutex_, did_work, next_wait_us, *this))) {
     LOG_WARN("failed to process centralized AI task", K(ret));
   }
   return ret;

@@ -104,7 +104,10 @@ protected:
   int project_relevance_expr();
   int batch_project_relevance_expr(const int64_t &count);
   int gen_default_inv_idx_scan_range(const ObString &query_token, ObNewRange &scan_range);
-  int gen_inv_idx_scan_range(const ObString &query_token, const ObDocIdExt &doc_id, ObNewRange &scan_range);
+  int add_inv_idx_point_ranges(const ObString &query_token,
+                               const common::ObIArray<ObDocIdExt> &doc_ids,
+                               int64_t batch_size,
+                               int64_t group_idx);
 
   inline bool need_calc_relevance() { return true; } // TODO: reduce tsc ops if no need to calc relevance
   int init_calc_exprs();

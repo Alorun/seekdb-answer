@@ -124,8 +124,25 @@ pub fn contains_with<C: ScalarComparator>(
     candidate: BinaryValue<'_>,
     scalar: &mut C,
 ) -> Result<bool, OrderError<C::Error>> {
+    let kind = target.json_type()?;
+    if !kind.is_container() {
+        return equal_with(target, candidate, scalar);
+    }
     let mut result = false;
-    contains_with_state(target, candidate, &mut result, scalar)?;
+    if kind == JsonType::Array && !candidate.json_type()?.is_container() {
+        for index in 0..target.len()? {
+            let child = target.value(index)?;
+            if child.json_type()?.is_container() {
+                contains_with_state(target, candidate, Some((index, child)), &mut result, scalar)?;
+                return Ok(result);
+            }
+            if equal_with(child, candidate, scalar)? {
+                return Ok(true);
+            }
+        }
+        return Ok(false);
+    }
+    contains_with_state(target, candidate, None, &mut result, scalar)?;
     Ok(result)
 }
 
@@ -173,6 +190,7 @@ pub fn member_of_with<C: ScalarComparator>(
 fn contains_with_state<C: ScalarComparator>(
     target: BinaryValue<'_>,
     candidate: BinaryValue<'_>,
+    resume: Option<(u64, BinaryValue<'_>)>,
     result: &mut bool,
     scalar: &mut C,
 ) -> Result<(), OrderError<C::Error>> {
@@ -186,7 +204,20 @@ fn contains_with_state<C: ScalarComparator>(
     }
     let mut active = std::collections::HashSet::new();
     let depth_bound = target.traversal_limit();
-    let mut tasks = vec![Task::Value(target, candidate, 0)];
+    let mut tasks = if let Some((index, child)) = resume {
+        // Register the root as active before descending into the first
+        // container, just as ArraySearch does for a nested value.
+        let position = target.storage_offset();
+        active.insert(position);
+        *result = true;
+        vec![
+            Task::Leave(position),
+            Task::ArrayChild(target, candidate, 0, index + 1, 0),
+            Task::Value(child, candidate, 1),
+        ]
+    } else {
+        vec![Task::Value(target, candidate, 0)]
+    };
     while let Some(task) = tasks.pop() {
         match task {
             Task::Value(target, candidate, depth) => {
@@ -360,8 +391,9 @@ pub fn order<C: ScalarComparator>(
         Entries(BinaryValue<'a>, BinaryValue<'b>, u64, u64, u64, usize),
     }
     let depth_bound = left.traversal_limit().min(right.traversal_limit());
-    let mut tasks = vec![Task::Pair(left, right, 0)];
-    while let Some(task) = tasks.pop() {
+    let mut first_pair = Some(Task::Pair(left, right, 0));
+    let mut tasks = Vec::new();
+    while let Some(task) = first_pair.take().or_else(|| tasks.pop()) {
         let (left, right, depth) = match task {
             Task::Pair(left, right, depth) => (left, right, depth),
             Task::Entries(left, right, index, count_a, count_b, depth) => {
