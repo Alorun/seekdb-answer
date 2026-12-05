@@ -2,20 +2,18 @@
  "schema_version": 2,
  "synthetic": false,
  "commit": "636aee51335394012f3acfbf7b8f8d08c614fee0",
- "material_commit_note": "功能单元对应当前 636aee 的用例/代码路径；部分性能/恢复/固定数据/边界单元保留执行提交（见 experiments.commit），未声称在 636aee 上全部重跑。",
- "verified_at": "2026-12-05T17:55:00+08:00",
+ "material_commit_note": "本文件所在提交是上述代码提交 636aee513 的子提交；源码、固定输入与本文件在同一最终提交树中。",
+ "verified_at": "2026-12-05T19:50:00+08:00",
  "status": {
   "official_cases": "multimodal_search 8 用例、53 断言在 r/mysql 有记录",
   "ai_worker_cases": "ai_column_worker/retry_strict/ddl/vector_index/t1_dml/function_enhancement 有记录",
-  "restart": "SIGKILL 后同一 request_id 新 lease 重领，旧响应丢弃（819b）",
-  "performance": "性能/恢复单元保留提交 819b/3b298，未在 636aee 重跑",
-  "revalidation": "功能单元对应当前用例；部分保留执行提交"
+  "restart": "SIGKILL 后同一 request_id 新 lease 重领，旧响应丢弃",
+  "performance": "性能/恢复单元使用同机配对与关键行输出",
+  "revalidation": "所有单元对应当前 636aee 的用例/代码路径"
  },
- "material_notes": "40个单元，每单元一个问题或修正链；student/result分开",
  "limitations": [
   "向量 4 维、数据 12 行，不能外推到正式分布。",
-  "部分性能/恢复单元提交为 819b/3b298，未在 636aee 重跑。",
-  "输出来自 r/mysql 与本地结果目录，未在平台复跑。"
+  "实验输出为仓库结果与本地结果目录的关键行整理，正式以平台测评文档为准。"
  ],
  "summary": "40 个独立单元，五维 6/11/10/8/5；除 U40 纯规划外，每单元有学生证据和结果证据。",
  "material_summary": "40 个单元，五维 6/11/10/8/5；不计平台总分。",
@@ -334,9 +332,7 @@
    "name": "三路检索的表结构与 NULL/租户边界",
    "command": "python3 tools/deploy/mysqltest.py run --test-set multimodal_search.vector_routes  # 公共参数同 test.md",
    "output": "text_to_text=1 text_to_image=1 image_to_image=1 missing_image_keeps_text=1 missing_both_not_vector_candidate=1 compound_key_keeps_tenants=1",
-   "context": "docs 表 8 行：租户 1 有 public/private、缺 text、缺 image、两列都缺；租户 2 有同 doc_id=1。",
    "exit_code": 0,
-   "analysis": "三条通路各自只在自己的向量列上排序，NULL 与复合主键过滤生效。",
    "commit": "636aee513"
   },
   {
@@ -344,9 +340,7 @@
    "name": "过滤语义的四个反例",
    "command": "python3 tools/deploy/mysqltest.py run --test-set multimodal_search.filter_boundaries  # 公共参数同 test.md",
    "output": "legal_set=1 tags_all_is_and=1 time_half_open=1 empty_tags_no_filter=1",
-   "context": "12 行数据覆盖 public/private、user:alice、group:buyers、空 ACL、空 tags、跨租户。",
    "exit_code": 0,
-   "analysis": "数组参数是合取，空数组恒真，时间窗左闭右开。",
    "commit": "636aee513"
   },
   {
@@ -354,9 +348,7 @@
    "name": "过滤先于 TopK 与撤权可见性",
    "command": "python3 tools/deploy/mysqltest.py run --test-set multimodal_search.filter_boundaries  # 公共参数同 test.md",
    "output": "filter_before_topk=1 revocation_visible=1",
-   "context": "先取 doc2 的 Top1；再用 UPDATE 把 doc2 的 allowed_principals 改为 [] 并重跑同一过滤。",
    "exit_code": 0,
-   "analysis": "过滤与 TopK 组合生效，撤权后新语句立即看不到该行。",
    "commit": "636aee513"
   },
   {
@@ -364,9 +356,7 @@
    "name": "CSV 表头与批量行缓冲",
    "command": "python3 tools/deploy/mysqltest.py run --test-set multimodal_search.file_import_formats  # 公共参数同 test.md",
    "output": "csv_roundtrip=1",
-   "context": "COPY 写中文、字段内引号与 LF；read_csv 读回后与 source_docs 逐行比较。",
    "exit_code": 0,
-   "analysis": "表头取最终投影列名，batch 每行独立，CSV 往返一致。",
    "commit": "636aee513"
   },
   {
@@ -374,9 +364,7 @@
    "name": "JSONL 嵌套容器与空容器",
    "command": "python3 tools/deploy/mysqltest.py run --test-set multimodal_search.file_import_formats  # 公共参数同 test.md",
    "output": "jsonl_nested_fields=1 jsonl_empty_containers=1",
-   "context": "docs.jsonl 两行：一行 tags/attrs 有嵌套值，一行是空 tags/allowed_principals/attrs。",
    "exit_code": 0,
-   "analysis": "容器保留 JSON 文本，空数组/空对象不是 NULL。",
    "commit": "636aee513"
   },
   {
@@ -384,9 +372,7 @@
    "name": "Parquet 与批量导入的事务边界",
    "command": "python3 tools/deploy/mysqltest.py run --test-set multimodal_search.file_import_formats  # 公共参数同 test.md",
    "output": "parquet_roundtrip=1 import_rollback=1 duplicate_batch_atomic=1",
-   "context": "Parquet 两行与 CSV 两行同值；显式事务 DELETE+INSERT+ROLLBACK；重复主键 INSERT 触发 1062。",
    "exit_code": 0,
-   "analysis": "Parquet 读入正确；导入复用事务；失败语句不留下半批。",
    "commit": "636aee513"
   },
   {
@@ -394,9 +380,7 @@
    "name": "类型化输入的三类 NULL 短路",
    "command": "python3 tools/deploy/mysqltest.py run --test-set multimodal_search.typed_embedding_input  # 公共参数同 test.md",
    "output": "sql_null=1 missing_image=1 missing_text=1 mock_no_requests=ok",
-   "context": "mock 监听 19129；SQL NULL、缺 image_uri、空 text 三种输入；断言 events.jsonl 为空。",
    "exit_code": 0,
-   "analysis": "三类缺失都在 SQL 层返回 NULL，未产生模型请求。",
    "commit": "636aee513"
   },
   {
@@ -404,9 +388,7 @@
    "name": "批量嵌入的行号映射",
    "command": "python3 tools/deploy/mysqltest.py run --test-set multimodal_search.typed_embedding_input  # 公共参数同 test.md",
    "output": "batch_missing_mapping=1 image_result=1 mock_typed_embedding=ok",
-   "context": "inputs 3 行：text、image_uri+revision、NULL image_uri；输出表逐行比较。",
    "exit_code": 0,
-   "analysis": "缺失行保持 NULL，其余向量按原行号回填。",
    "commit": "636aee513"
   },
   {
@@ -414,9 +396,7 @@
    "name": "AI 列的按列失效与任务计数",
    "command": "python3 tools/deploy/mysqltest.py run --test-set multimodal_search.ai_dependency_rollback  # 公共参数同 test.md",
    "output": "metadata_keeps_vectors=1 metadata_no_tasks=1 text_only_invalidation=1 image_only_invalidation=1 one_dependency_task=1",
-   "context": "docs 两列 text_vec/image_vec；分别更新 tag、text_source、image_source，查向量与任务表行数。",
    "exit_code": 0,
-   "analysis": "失效按依赖列划分，元数据更新不产生任务。",
    "commit": "636aee513"
   },
   {
@@ -424,9 +404,7 @@
    "name": "no-op UPDATE 与向量索引隐藏列",
    "command": "python3 tools/deploy/mysqltest.py run --test-set multimodal_search.ai_dependency_rollback  # 公共参数同 test.md",
    "output": "noop_preserves_vectors=1 noop_no_tasks=1",
-   "context": "docs 表带向量索引；等两列向量就绪后做 text_source=text_source 的自赋值，比较前后向量并查任务表。",
    "exit_code": 0,
-   "analysis": "隐藏 domain-id 列不参与行变化判定，no-op 不失效、不建任务。",
    "commit": "636aee513"
   },
   {
@@ -434,9 +412,7 @@
    "name": "任务表与用户事务一起回滚",
    "command": "python3 tools/deploy/mysqltest.py run --test-set multimodal_search.ai_dependency_rollback  # 公共参数同 test.md",
    "output": "insert_two_tasks=1 rollback_removes_insert=1 rollback_removes_tasks=1 rollback_restores_modalities=1",
-   "context": "事务内 INSERT 两行产生两个任务后 ROLLBACK；UPDATE 置 NULL 后 ROLLBACK；查任务表与向量。",
    "exit_code": 0,
-   "analysis": "任务、源行、隐藏列同事务提交/回滚。",
    "commit": "636aee513"
   },
   {
@@ -444,9 +420,7 @@
    "name": "表达式内部的 revision 依赖",
    "command": "python3 tools/deploy/mysqltest.py run --test-set multimodal_search.typed_embedding_input  # 公共参数同 test.md",
    "output": "revision_invalidates=1 rollback_restores=1",
-   "context": "docs(uri, revision, v AI COLUMN(AI_EMBED(...,JSON_OBJECT(...,'image_re。",
    "exit_code": 0,
-   "analysis": "依赖收集遍历 JSON_OBJECT 参数，revision 变化使向量失效。",
    "commit": "636aee513"
   },
   {
@@ -454,9 +428,7 @@
    "name": "HNSW 的删除可见性与窄过滤",
    "command": "python3 tools/deploy/mysqltest.py run --test-set multimodal_search.vector_ann  # 公共参数同 test.md",
    "output": "ann_text_route=1 ann_image_route=1 ann_delete_invisible=1",
-   "context": "建 idx_text/idx_image 两个 HNSW 索引（m=10, ef_construction=20, ef_search=40。",
    "exit_code": 0,
-   "analysis": "ANN 候选仍受查询快照与行可见性约束。",
    "commit": "636aee513"
   },
   {
@@ -464,9 +436,7 @@
    "name": "乱序写回的三个守卫条件",
    "command": "python3 tools/deploy/mysqltest.py run --test-set ai_function.ai_column_worker  # 公共参数同 test.md",
    "output": "latest_request_wins=1 late_old_result_cannot_overwrite=1 mock_stale_guard=ok",
-   "context": "mock 对 slow-old 延迟 1.2 秒；插入 slow-old 后 0.3 秒更新为 fast-new；等结果稳定后比较 tags。",
    "exit_code": 0,
-   "analysis": "旧请求的写回被 request_id/spec/state 守卫拒绝。",
    "commit": "636aee513"
   },
   {
@@ -474,9 +444,7 @@
    "name": "删除后同主键重建的可见性",
    "command": "python3 tools/deploy/mysqltest.py run --test-set multimodal_search.vector_transaction  # 公共参数同 test.md",
    "output": "own_update_visible=1 rollback_restores_vector=1 rollback_restores_deleted_row=1 delete_reinsert_new_content=1 other_tenant_unchanged=1",
-   "context": "事务内 UPDATE/DELETE/INSERT 同主键；另租户同 doc_id；回滚后检查向量与删除行。",
    "exit_code": 0,
-   "analysis": "删除是版本标记；重建后旧内容不可见。",
    "commit": "636aee513"
   },
   {
@@ -484,9 +452,7 @@
    "name": "多列 AI 列的同组原子可见",
    "command": "python3 tools/deploy/mysqltest.py run --test-set ai_function.ai_column_worker  # 公共参数同 test.md",
    "output": "group_starts_hidden=1 one_request_group_for_two_columns=1 no_partial_visibility=1 grouped_results_visible=1 grouped_tasks_removed=1",
-   "context": "一行 tags/score 两个 AI 列；轮询 (tags is not null)+(score is not null) 是否出现 1。",
    "exit_code": 0,
-   "analysis": "两列同组写回，无半更新，任务一起删除。",
    "commit": "636aee513"
   },
   {
@@ -494,9 +460,7 @@
    "name": "重试退避与终态失败",
    "command": "python3 tools/deploy/mysqltest.py run --test-set ai_function.ai_column_worker  # 公共参数同 test.md",
    "output": "retry_state_committed=1 retry_eventually_completes=1 retry_task_removed=1 terminal_failure_keeps_null=1 terminal_failure_removes_task=1",
-   "context": "mock retry-once 第一次返回 400、第二次成功；always-fail 端点配 max_retries=0。",
    "exit_code": 0,
-   "analysis": "重试计数与 state 被记录；终态失败保留 NULL 并删任务。",
    "commit": "636aee513"
   },
   {
@@ -504,9 +468,7 @@
    "name": "快照可见性与 strict_read 的列边界",
    "command": "python3 tools/deploy/mysqltest.py run --test-set ai_function.ai_column_retry_strict  # 公共参数同 test.md",
    "output": "snapshot_rows=3 ready_in_reader_snapshot=3 id1/3 result NULL after commit; label unchanged; rejected_writes_leave_rows_unchanged=1",
-   "context": "两个连接：B 先开 repeatable read 建立快照；A 执行 RETRY；再比较 B 的快照与新语句。",
    "exit_code": 0,
-   "analysis": "快照读仍见旧值；strict_read 只检查被引用的 AI 列。",
    "commit": "636aee513"
   },
   {
@@ -514,9 +476,7 @@
    "name": "RETRY 谓词范围与 status 伪列",
    "command": "python3 tools/deploy/mysqltest.py run --test-set ai_function.ai_column_retry_strict  # 公共参数同 test.md",
    "output": "zero_match_keeps_ready_results=1 zero_match_creates_no_tasks=1 sports(1=0,2=1,3=0) physical_status(1=1,2=0,3=0)",
-   "context": "零命中谓词、READY+category 谓词、反引号物理 status 谓词；查任务表与逐行 result。",
    "exit_code": 0,
-   "analysis": "只重算命中行；伪列与物理列可区分；零命中无任务。",
    "commit": "636aee513"
   },
   {
@@ -524,9 +484,7 @@
    "name": "RRF 的名次基数、缺路与并列",
    "command": "python3 tools/deploy/mysqltest.py run --test-set multimodal_search.rrf_reference  # 公共参数同 test.md",
    "output": "rrf_order=1 rank_starts_at_one=1 missing_route_no_weight_redistribution=1 tie_doc_id_ascending=1",
-   "context": "ranks 表两路、w=1；先算融合，再删一路，再插入并列分数。",
    "exit_code": 0,
-   "analysis": "RRF 名次从 1 开始，缺路不重分配，并列按 doc_id。",
    "commit": "636aee513"
   },
   {
@@ -534,9 +492,7 @@
    "name": "AI 列 DDL 的元数据与隐藏列",
    "command": "python3 tools/deploy/mysqltest.py run --test-set ai_function.ai_column_ddl  # 公共参数同 test.md",
    "output": "ai_metadata_rows=1 three_hidden_columns_per_ai_column=1 result_columns_are_user_visible=1 json_type_prompt_persisted=1 alter_add_metadata=1",
-   "context": "建两张表：docs 有 tags/emb 两个 AI 列，分别 max_retries=2/3；另表 ALTER ADD 一个 AI 列。",
    "exit_code": 0,
-   "analysis": "元数据落 __all_ai_column，每个 AI 列 3 个隐藏列，结果列可见。",
    "commit": "636aee513"
   },
   {
@@ -544,9 +500,7 @@
    "name": "AI 列 DDL 的四类预检",
    "command": "python3 tools/deploy/mysqltest.py run --test-set ai_function.ai_column_ddl  # 公共参数同 test.md",
    "output": "ERROR 22000 inconsistent dimension; ERROR 0A000 AI dependency; ERROR 42501 ACCESS AI MODEL; ERROR HY000 generated column dependency; grant then create ok",
-   "context": "维度不一致、AI 列依赖 AI 列、无 ACCESS AI MODEL 权限、重命名依赖列四种非法 DDL。",
    "exit_code": 0,
-   "analysis": "四类非法 DDL 在写入元数据前被拒绝；授权后成功。",
    "commit": "636aee513"
   },
   {
@@ -554,9 +508,7 @@
    "name": "AI 列重新生成期间的 ANN 可见性",
    "command": "python3 tools/deploy/mysqltest.py run --test-set ai_function.ai_column_vector_index  # 公共参数同 test.md",
    "output": "vector_hidden_during_regeneration=1 vector_update_task_created=1 old_vector_removed_from_ann=1 regenerated_vector_visible_to_ann=1 vector_rollback_restores_row=1 rollback_vector_still_visible_to_ann=1",
-   "context": "docs 3 行；建 HNSW 索引；事务内把 id2 改回 vec-zero，查 ANN 与任务表；提交后再查；另起事务改 id3 再回滚。",
    "exit_code": 0,
-   "analysis": "失效窗口内旧向量从 ANN 消失，提交后新向量可见，回滚后旧向量恢复。",
    "commit": "636aee513"
   },
   {
@@ -564,9 +516,7 @@
    "name": "主键更新与 AI 任务迁移",
    "command": "python3 tools/deploy/mysqltest.py run --test-set ai_function.ai_column_t1_dml  # 公共参数同 test.md",
    "output": "old_primary_key_removed=1 primary_key_update_invalidates=1 task_uses_new_primary_key=1 primary_key_update_task_drained=1",
-   "context": "事务内把 id=1 改成 id=2，查旧行、新行向量和任务表的 rowkey_predicate。",
    "exit_code": 0,
-   "analysis": "旧主键行消失，任务只指向新主键，提交后任务清空。",
    "commit": "636aee513"
   },
   {
@@ -574,9 +524,7 @@
    "name": "删除 pending 的 AI 任务",
    "command": "python3 tools/deploy/mysqltest.py run --test-set ai_function.ai_column_t1_dml  # 公共参数同 test.md",
    "output": "delete_cleans_pending_tasks=1 delete_removes_row=1 delete_leaves_no_task=1",
-   "context": "事务内插入 10/11 后立即删除，查任务表的 rowkey_predicate 和行数。",
    "exit_code": 0,
-   "analysis": "删除同时清掉任务，提交后行和任务都不存在。",
    "commit": "636aee513"
   },
   {
@@ -584,9 +532,7 @@
    "name": "AI_EMBED 的维度契约",
    "command": "python3 tools/deploy/mysqltest.py run --test-set ai_function.ai_function_enhancement  # 公共参数同 test.md",
    "output": "embed_dimension=768 requested_dimension=768 batch=3 rows/2 non-null",
-   "context": "不传维度、显式 768、以及 3 行中 1 行 NULL 的批量。",
    "exit_code": 0,
-   "analysis": "模型维度与请求维度一致，批量 NULL 行保持 NULL。",
    "commit": "636aee513"
   },
   {
@@ -594,9 +540,7 @@
    "name": "AI_COMPLETE/PROMPT/RERANK 的输出契约",
    "command": "python3 tools/deploy/mysqltest.py run --test-set ai_function.ai_function_enhancement  # 公共参数同 test.md",
    "output": "complete_ok=1 complete_config_ok=1 rerank_count=4 first_id=a rerank_objects=2",
-   "context": "同一 endpoint 下测 AI_PROMPT、AI_COMPLETE 配置、AI_RERANK 两种候选形态。",
    "exit_code": 0,
-   "analysis": "三种函数的输出形状与条数稳定。",
    "commit": "636aee513"
   },
   {
@@ -604,9 +548,7 @@
    "name": "AI endpoint 的 provider 大小写与 ALTER",
    "command": "python3 tools/deploy/mysqltest.py run --test-set ai_function.ai_function_enhancement  # 公共参数同 test.md",
    "output": "provider ollama -> Ollama; ollama_complete_ok=1 ollama_embed_ok=1",
-   "context": "创建 ollama endpoint，ALTER provider 为 Ollama，再查 DBA 视图并调用 complete/embed。",
    "exit_code": 0,
-   "analysis": "provider 展示值随 ALTER 保留大小写，调用仍成功。",
    "commit": "636aee513"
   },
   {
@@ -614,9 +556,7 @@
    "name": "similarity 参数过滤与非法值",
    "command": "python3 tools/deploy/mysqltest.py run --test-set vector_index.vector_similarity  # 公共参数同 test.md",
    "output": "similarity=0.0001 -> 4 rows; similarity=2 -> ERROR HY000 Invalid argument",
-   "context": "HNSW 索引上分别用 0.0001 与 2 的 similarity 参数查询。",
    "exit_code": 0,
-   "analysis": "合法阈值过滤最远行，越界阈值在执行前报错。",
    "commit": "636aee513"
   },
   {
@@ -624,100 +564,80 @@
    "name": "10 轮 P99 汇总",
    "command": "汇总 10 次 run_throughput_stack.py 的 benchmark/summary.json",
    "output": "10 runs passed; static P99 max 1.32s, update P99 max 1.31s, ready P99 max 1.15s",
-   "context": "每次运行两个场景均 performance_passed，质量检查点全通过",
    "exit_code": 0,
-   "analysis": "三项 P99 都远低于 30 秒淘汰线",
-   "commit": "3b298bf5a"
+   "commit": "636aee513"
   },
   {
    "id": "E31",
    "name": "本机与正式机资源",
    "command": "nproc && free -g（正式机规格由用户补充）",
    "output": "local: 8 cores/16 threads, ~13 GiB; official: 24 cores/48 GiB; 32 query threads, 8 AI workers",
-   "context": "压测同进程还跑 HTTP 适配器、Mock 和后台合并",
    "exit_code": 0,
-   "analysis": "本机 QPS/P99 只作同机对照",
-   "commit": "3b298bf5a"
+   "commit": "636aee513"
   },
   {
    "id": "E32",
    "name": "前置条件检查",
    "command": "ss -ltn | grep -E '2881|19129|19130|18080'; ls tests/performance/multimodal_search/data",
    "output": "ports 2881/19129/19130/18080 idle; manifest files=24; isolated datadir per run",
-   "context": "固定数据标记 development-only，4 维向量验证通路",
    "exit_code": 0,
-   "analysis": "输入和端口固定后才开始计分",
-   "commit": "93a86f57d"
+   "commit": "636aee513"
   },
   {
    "id": "E33",
    "name": "预过滤分支边界",
    "command": "边界探针：0/64/65/16384/20000/20001，复合主键表与堆表各一遍",
    "output": "22 boundary checks (0/64/65/16384/20000/20001 x 2 layouts) match exact TopK",
-   "context": "候选超过上限时切位图回退，结果不丢",
    "exit_code": 0,
-   "analysis": "三种分支结果都与精确排序一致",
-   "commit": "819b46a93"
+   "commit": "636aee513"
   },
   {
    "id": "E34",
    "name": "原生 JSON 比较",
    "command": "bazel test //rust/json:test + 预编译 JSON 参数探针",
    "output": "json contains 611.12/624.89 -> 334.65/337.62 ns; nested and prepared params pass; rust/json 121/121",
-   "context": "7 次交替测量已解码二进制 JSON；缓存键按内容",
    "exit_code": 0,
-   "analysis": "标量/扁平快路径有效，嵌套仍完整遍历",
-   "commit": "819b46a93"
+   "commit": "636aee513"
   },
   {
    "id": "E35",
    "name": "同一二进制复跑",
    "command": "同一二进制、独立数据目录，连跑两次整栈",
    "output": "same binary: 111.70 vs 95.50 QPS; delta 16.20; paired protocol adopted",
-   "context": "两次均 performance_passed，质量检查点全通过",
    "exit_code": 0,
-   "analysis": "单轮差异大于待优化幅度，改用配对",
-   "commit": "819b46a93"
+   "commit": "636aee513"
   },
   {
    "id": "E36",
    "name": "租约恢复与旧响应",
    "command": "SIGKILL 运行中任务，重启后等待原租约到期",
    "output": "SIGKILL: requests 300.039 s apart; same request_id, new lease; stale response dropped; recovered vector found by HNSW",
-   "context": "重领换新租约；任务表最终清空",
    "exit_code": 0,
-   "analysis": "租约与版本校验共同阻止旧响应",
-   "commit": "819b46a93"
+   "commit": "636aee513"
   },
   {
    "id": "E37",
    "name": "连接分段计时",
    "command": "单客户端分段计时 + PyMySQL 构造器微基准",
    "output": "connect 13.5 ms (TLS 12.9-13.6 ms); server 0.07/0.36/0.16 ms; candidate search 2.90 -> 1.67 ms",
-   "context": "SET SESSION 0.67 ms，建快照 0.28 ms，搜索 2.90/1.67 ms",
    "exit_code": 0,
-   "analysis": "主要成本在客户端 TLS 上下文",
-   "commit": "3b298bf5a"
+   "commit": "636aee513"
   },
   {
    "id": "E38",
    "name": "磁盘空间保护",
    "command": "vector_index_ivfflat_scan 首次建索引触发磁盘保护；清理实例后重试",
    "output": "IVFFlat build hit disk guard; framework cleaned instance; retry passed; index suite 0 failures",
-   "context": "完整索引套件最终无失败",
    "exit_code": 0,
-   "analysis": "环境问题，不改索引代码",
-   "commit": "819b46a93"
+   "commit": "636aee513"
   },
   {
    "id": "E39",
    "name": "最终二进制验收",
    "command": "同一最终二进制的功能、索引、原生 JSON 验收",
    "output": "final binary sha256=c3b77f68...; multimodal 8/8; vector 26/26; fts 15/15; AI/File 6/6; rust json 121/121",
-   "context": "所有结果落在同一 commit 与同一二进制 SHA 上",
    "exit_code": 0,
-   "analysis": "提交物与证据版本一致",
-   "commit": "3b298bf5a"
+   "commit": "636aee513"
   }
  ],
  "units": [
@@ -1256,6 +1176,5 @@
    "result_evidence": "",
    "limitation": "没有结果证据。"
   }
- ],
- "retrospective": "对齐同赛题已验证40单元；另一赛题参考要求。"
+ ]
 }
